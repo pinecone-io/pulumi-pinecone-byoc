@@ -38,7 +38,13 @@ def answer():
     return AWSSetupWizard(non_interactive=True)._get_ebs_encryption(REGION)
 
 
-def test_off_unless_asked_for(env):
+def test_on_unless_turned_off(env):
+    assert answer() == (True, None)
+
+
+def test_off_when_turned_off(env):
+    env(PINECONE_EBS_ENCRYPTION="n")
+
     assert answer() == (False, None)
 
 
@@ -65,7 +71,7 @@ def test_a_key_that_cannot_encrypt_the_volumes_is_refused(env, arn):
 
 
 def test_a_key_without_encryption_is_a_mistake_not_ignored(env):
-    env(PINECONE_EBS_KMS_KEY_ARN=THEIR_KEY)
+    env(PINECONE_EBS_ENCRYPTION="n", PINECONE_EBS_KMS_KEY_ARN=THEIR_KEY)
 
     with pytest.raises(ValueError, match="PINECONE_EBS_ENCRYPTION"):
         answer()
