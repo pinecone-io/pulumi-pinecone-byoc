@@ -22,7 +22,7 @@ from rich.status import Status
 # pinecone blue
 BLUE = "#002BFF"
 
-PINECONE_VERSION = "main-05eda80"
+PINECONE_VERSION = "ilia-byoc-ebs-pv-encryption-0f4e45b"
 
 CERTIFICATE_NAME_MAX_LENGTH = 64
 PINECONE_HOSTED_DOMAIN = "pinecone.io"
