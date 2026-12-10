@@ -178,8 +178,10 @@ Edit `Pulumi.<stack>.yaml` to modify these values.
 ### Encrypting persistent volumes (AWS)
 
 The wizard asks whether to encrypt the cluster's EBS persistent volumes: FoundationDB's
-storage and Prometheus's data. Non-interactive runs read `PINECONE_EBS_ENCRYPTION=y` and,
-optionally, `PINECONE_EBS_KMS_KEY_ARN`. The answer goes in the stack config:
+storage and Prometheus's data. The answer defaults to yes. Non-interactive runs read
+`PINECONE_EBS_ENCRYPTION` (`n` turns it off) and, optionally, `PINECONE_EBS_KMS_KEY_ARN`.
+A stack without `ebs-encryption` in its config, such as one installed before the wizard
+asked, stays unencrypted. The answer goes in the stack config:
 
 ```yaml
   pinecone-byoc:ebs-encryption: true
