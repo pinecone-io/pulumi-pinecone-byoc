@@ -270,6 +270,21 @@ class PineconeAzureCluster(pulumi.ComponentResource):
             opts=pulumi.ResourceOptions(parent=self, depends_on=[self._aks]),
         )
 
+        STORAGE_BLOB_DATA_CONTRIBUTOR_ROLE = "ba92f5b4-2d11-453d-a403-e96b0029c9fe"
+        azure_native.authorization.RoleAssignment(
+            f"{config.resource_prefix}-kubelet-blob-contributor",
+            principal_id=self._aks.kubelet_identity_object_id,
+            principal_type="ServicePrincipal",
+            role_definition_id=pulumi.Output.from_input(config.subscription_id).apply(
+                lambda sid: (
+                    f"/subscriptions/{sid}/providers/Microsoft.Authorization"
+                    f"/roleDefinitions/{STORAGE_BLOB_DATA_CONTRIBUTOR_ROLE}"
+                )
+            ),
+            scope=self._storage.storage_account.id,
+            opts=child_opts,
+        )
+
         # phase 3: dns & networking
         self._subdomain = self._environment.env_name
 
@@ -411,6 +426,7 @@ class PineconeAzureCluster(pulumi.ComponentResource):
             "azure_subscription_id": config.subscription_id,
             "azure_subnet_id": self._vnet.aks_subnet_id,
             "azure_client_id": self._k8s_addons.dns_identity_client_id,
+            "azure_kubelet_client_id": self._aks.kubelet_identity_client_id,
             "azure_certmanager_client_id": self._k8s_addons.certmanager_identity_client_id,
             "azure_tenant_id": tenant_id,
             "azure_resource_group": self._vnet.resource_group.name,
