@@ -2270,8 +2270,8 @@ class AWSSetupWizard(BaseSetupWizard):
         )
         console.print()
         response = self._prompt(
-            "Encrypt persistent volumes (EBS) with a KMS key? (y/N)",
-            "N",
+            "Encrypt persistent volumes (EBS) with a KMS key? (Y/n)",
+            "Y",
             key="PINECONE_EBS_ENCRYPTION",
         )
         if not self._yes(response):
