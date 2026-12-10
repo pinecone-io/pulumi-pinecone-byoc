@@ -59,6 +59,7 @@ def walk(monkeypatch, headroom, vpc_id):
     monkeypatch.setattr(wizard_, "_get_azs", step("azs", AZS))
     monkeypatch.setattr(wizard_, "_get_custom_ami_id", step("ami"))
     monkeypatch.setattr(wizard_, "_get_kms_key_arn", step("kms"))
+    monkeypatch.setattr(wizard_, "_get_ebs_encryption", step("ebs", (False, None)))
     monkeypatch.setattr(wizard_, "_get_existing_vpc", step("vpc", vpc_id))
     monkeypatch.setattr(wizard_, "_get_subnet_ids", stop)
 

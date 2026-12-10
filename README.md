@@ -143,6 +143,8 @@ The setup wizard creates a Pulumi stack with these configurable options:
 | `vpc_cidr` | VPC IP range | `10.0.0.0/16` |
 | `deletion_protection` | Protect S3 from accidental deletion | `true` |
 | `public_access_enabled` | Enable public endpoint (false = PrivateLink only) | `true` |
+| `ebs-encryption` | Encrypt the cluster's EBS persistent volumes with a KMS key; chosen at install (see below) | `false` |
+| `ebs-kms-key-arn` | KMS key for those volumes; unset creates a dedicated key | — |
 | `tags` | Custom tags to apply to all resources | `{}` |
 
 **GCP Configuration Options:**
@@ -172,6 +174,42 @@ The setup wizard creates a Pulumi stack with these configurable options:
 | `tags` | Custom tags to apply to all resources | `{}` |
 
 Edit `Pulumi.<stack>.yaml` to modify these values.
+
+### Encrypting persistent volumes (AWS)
+
+The wizard asks whether to encrypt the cluster's EBS persistent volumes: FoundationDB's
+storage and Prometheus's data. Non-interactive runs read `PINECONE_EBS_ENCRYPTION=y` and,
+optionally, `PINECONE_EBS_KMS_KEY_ARN`. The answer goes in the stack config:
+
+```yaml
+  pinecone-byoc:ebs-encryption: true
+  pinecone-byoc:ebs-kms-key-arn: arn:aws:kms:us-east-1:111122223333:key/<key id>  # optional
+```
+
+- **No key ARN**: the install creates a dedicated KMS key (`alias/pc-ebs-<suffix>`) with
+  automatic rotation and a 30-day deletion window. Its policy lets the account administer
+  it through IAM, and lets the EBS CSI driver's role use it only through EC2 in the
+  cluster's region (`kms:ViaService`), and grant it only to AWS resources
+  (`kms:GrantIsForAWSResource`).
+- **A key ARN**: a key in the cluster's region (its own ARN, not an alias). Its key policy
+  stays yours and must allow IAM policies to grant access, as AWS's default key policy
+  does; the install gives the EBS CSI driver's role the same EC2-only permissions on it.
+  It may be the same key as `kms-key-arn`.
+
+The cluster's StorageClasses then carry `encrypted: "true"` and the key's `kmsKeyId`, under
+their own names (`fdb-ssd-retain-encrypted`, `gp2-csi-tagged-encrypted`).
+
+**This is chosen at install.** A StorageClass's parameters and a bound volume's
+StorageClass cannot change, so changing the setting would leave existing volumes as they
+are and make the next Pinecone upgrade try to move them, and a dedicated key that is
+dropped would take its volumes with it. Once the cluster has EBS volumes, `pulumi preview`
+and `pulumi up` refuse any change to `ebs-encryption` or `ebs-kms-key-arn`, name the
+volumes, and say which values to put back. Nothing is migrated. To change the encryption
+of an installed cluster's volumes, contact Pinecone support.
+
+Node root volumes (container images, logs, pod scratch space) are not covered by this
+option. Instance-store NVMe disks used for caches are encrypted by the hardware on Nitro
+instances regardless of this setting.
 
 ## Programmatic Usage
 
