@@ -204,14 +204,14 @@ def test_a_fresh_cluster_takes_encryption(volumes):
 
 
 def test_a_change_is_refused_in_the_preview(volumes):
-    volumes.found.append("foundationdb/fdb-storage-1 (fdb-ssd-retain-encrypted)")
+    volumes.found.append("foundationdb/fdb-storage-1 (fdb-ssd-retain)")
 
     with pytest.raises(Exception, match="chosen at install"):
         _GuardProvider().diff("id", {"kubeconfig": "{}", **OWN_KEY}, {"kubeconfig": "{}", **OFF})
 
 
 def test_a_preview_that_cannot_read_the_cluster_leaves_the_check_to_the_update(volumes):
-    volumes.found.append("foundationdb/fdb-storage-1 (fdb-ssd-retain-encrypted)")
+    volumes.found.append("foundationdb/fdb-storage-1 (fdb-ssd-retain)")
     unknown = pulumi.runtime.rpc.UNKNOWN
 
     diff = _GuardProvider().diff(

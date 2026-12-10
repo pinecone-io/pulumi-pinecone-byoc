@@ -198,8 +198,8 @@ asked, stays unencrypted. The answer goes in the stack config:
   does; the install gives the EBS CSI driver's role the same EC2-only permissions on it.
   It may be the same key as `kms-key-arn`.
 
-The cluster's StorageClasses then carry `encrypted: "true"` and the key's `kmsKeyId`, under
-their own names (`fdb-ssd-retain-encrypted`, `gp2-csi-tagged-encrypted`).
+The cluster's StorageClasses (`fdb-ssd-retain`, `gp2-csi-tagged`) then carry
+`encrypted: "true"` and the key's `kmsKeyId`.
 
 **This is chosen at install.** A StorageClass's parameters and a bound volume's
 StorageClass cannot change, so changing the setting would leave existing volumes as they
