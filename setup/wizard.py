@@ -5,6 +5,7 @@ import contextlib
 import ipaddress
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -21,7 +22,7 @@ from rich.status import Status
 # pinecone blue
 BLUE = "#002BFF"
 
-PINECONE_VERSION = "main-05eda80"
+PINECONE_VERSION = "ilia-byoc-ebs-pv-encryption-0f4e45b"
 
 CERTIFICATE_NAME_MAX_LENGTH = 64
 PINECONE_HOSTED_DOMAIN = "pinecone.io"
@@ -59,6 +60,23 @@ RFC1918_RANGES = [
     ipaddress.ip_network("172.16.0.0/12"),
     ipaddress.ip_network("192.168.0.0/16"),
 ]
+
+# mirrored from pulumi_pinecone_byoc.aws.ebs_encryption, for the same reason;
+# tests/wizard/test_ebs_prompt.py holds the two to the same answer
+KMS_KEY_ARN = re.compile(r"^arn:aws[a-z-]*:kms:(?P<region>[a-z0-9-]+):\d{12}:key/[A-Za-z0-9-]+$")
+
+
+def ebs_kms_key_arn_problem(arn: str, region: str) -> str | None:
+    match = KMS_KEY_ARN.match(arn)
+    if match is None:
+        return (
+            f"{arn} is not a KMS key ARN: give the key's own ARN, "
+            "arn:aws:kms:<region>:<account>:key/<key id>, not an alias"
+        )
+    if match["region"] != region:
+        return f"{arn} is in {match['region']}; EBS volumes in {region} need a key in {region}"
+    return None
+
 
 # every subnet the module creates carries it, so one that has it is ours from an
 # earlier run rather than theirs to keep clear of
@@ -1496,7 +1514,7 @@ class AWSPreflightChecker:
 
 class AWSSetupWizard(BaseSetupWizard):
     CONTROL_PLANE_KEYS = ("global-env", "api-url", "auth0-domain", "gcp-project")
-    TOTAL_STEPS = 17
+    TOTAL_STEPS = 18
     HEADER_TITLE = "Pinecone BYOC Setup Wizard"
     HEADER_SUBTITLE = "This wizard will set up everything you need to deploy Pinecone BYOC."
     DEFAULT_CIDR = "10.0.0.0/20"
@@ -1606,6 +1624,7 @@ class AWSSetupWizard(BaseSetupWizard):
         self._warn_of_eip_shortfall(region, azs, eip_headroom)
         custom_ami_id = self._get_custom_ami_id()
         kms_key_arn = self._get_kms_key_arn()
+        ebs_encryption, ebs_kms_key_arn = self._get_ebs_encryption(region)
         vpc_id = self._get_existing_vpc(region)
         if not vpc_id and not self._eips_allow_a_new_vpc(region, azs, eip_headroom):
             return False
@@ -1660,6 +1679,8 @@ class AWSSetupWizard(BaseSetupWizard):
             tags,
             custom_ami_id=custom_ami_id,
             kms_key_arn=kms_key_arn,
+            ebs_encryption=ebs_encryption,
+            ebs_kms_key_arn=ebs_kms_key_arn,
             vpc_id=vpc_id,
             route_table_ids=route_table_ids,
             private_subnet_ids=private_subnet_ids,
@@ -2236,6 +2257,51 @@ class AWSSetupWizard(BaseSetupWizard):
         )
         return arn or None
 
+    def _get_ebs_encryption(self, region: str) -> tuple[bool, str | None]:
+        console.print()
+        console.print(f"  {self._step('Volume Encryption (Optional)')}")
+        console.print(
+            "  [dim]Encrypt the cluster's EBS persistent volumes (FoundationDB, Prometheus) "
+            "with a KMS key.[/]"
+        )
+        console.print(
+            "  [dim]Chosen at install: it cannot be turned on or off, or moved to another "
+            "key, once the cluster has volumes.[/]"
+        )
+        console.print()
+        response = self._prompt(
+            "Encrypt persistent volumes (EBS) with a KMS key? (Y/n)",
+            "Y",
+            key="PINECONE_EBS_ENCRYPTION",
+        )
+        if not self._yes(response):
+            if self._non_interactive and os.environ.get("PINECONE_EBS_KMS_KEY_ARN"):
+                raise ValueError(
+                    "PINECONE_EBS_KMS_KEY_ARN is set but PINECONE_EBS_ENCRYPTION is not: "
+                    "set PINECONE_EBS_ENCRYPTION=y to use the key, or unset the ARN"
+                )
+            return False, None
+
+        console.print()
+        console.print(
+            f"  [dim]Give an existing KMS key's ARN in {region}, or leave blank to create a "
+            "dedicated key with automatic rotation.[/]"
+        )
+        while True:
+            arn = self._prompt(
+                "KMS key ARN for volumes (or press Enter to create one)",
+                "",
+                key="PINECONE_EBS_KMS_KEY_ARN",
+            ).strip()
+            if not arn:
+                return True, None
+            problem = ebs_kms_key_arn_problem(arn, region)
+            if problem is None:
+                return True, arn
+            console.print(f"  [red]{problem}[/]")
+            if self._non_interactive:
+                raise NonInteractiveInputRequired("EBS KMS key ARN", "PINECONE_EBS_KMS_KEY_ARN")
+
     def _run_preflight_checks(
         self,
         region: str,
@@ -2287,6 +2353,8 @@ class AWSSetupWizard(BaseSetupWizard):
         tags: dict[str, str],
         custom_ami_id: str | None = None,
         kms_key_arn: str | None = None,
+        ebs_encryption: bool = False,
+        ebs_kms_key_arn: str | None = None,
         vpc_id: str | None = None,
         route_table_ids: dict[str, str] | None = None,
         private_subnet_ids: list[str] | None = None,
@@ -2341,6 +2409,8 @@ cluster = PineconeAWSCluster(
         parent_zone_id=config.get("parent-zone-id"),
         custom_ami_id=config.get("custom-ami-id"),
         kms_key_arn=config.get("kms-key-arn"),
+        ebs_encryption=config.get_bool("ebs-encryption") or False,
+        ebs_kms_key_arn=config.get("ebs-kms-key-arn"),
         tags=config.get_object("tags"),
         existing_vpc_id=config.get("existing-vpc-id"),
         existing_route_table_ids=config.get_object("existing-route-table-ids"),
@@ -2390,6 +2460,10 @@ if config.get_bool("public-access-enabled") is False:
         # add customer KMS key ARN if provided
         if kms_key_arn:
             config_content += f"  {project_name}:kms-key-arn: {kms_key_arn}\n"
+
+        config_content += f"  {project_name}:ebs-encryption: {str(ebs_encryption).lower()}\n"
+        if ebs_kms_key_arn:
+            config_content += f"  {project_name}:ebs-kms-key-arn: {ebs_kms_key_arn}\n"
 
         # the VPC to deploy into, and which of their route tables our subnets use
         if vpc_id:
