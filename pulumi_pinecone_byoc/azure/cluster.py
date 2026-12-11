@@ -7,6 +7,7 @@ import pulumi
 import pulumi_azure_native as azure_native
 import pulumi_azuread as azuread
 
+from .. import __version__
 from ..common.cred_refresher import RegistryCredentialRefresher
 from ..common.global_control_plane import CONTROL_PLANE_DEFAULTS, apply_defaults
 from ..common.k8s_configmaps import K8sConfigMaps
@@ -491,6 +492,8 @@ class PineconeAzureCluster(pulumi.ComponentResource):
                 ],
             ),
         )
+
+        pulumi.export("installer_version", __version__)
 
         self.register_outputs(
             {

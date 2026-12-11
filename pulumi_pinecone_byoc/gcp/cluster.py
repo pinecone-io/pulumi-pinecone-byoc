@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import pulumi
 import pulumi_gcp as gcp
 
+from .. import __version__
 from ..common.cred_refresher import RegistryCredentialRefresher
 from ..common.global_control_plane import CONTROL_PLANE_DEFAULTS, apply_defaults
 from ..common.k8s_configmaps import K8sConfigMaps
@@ -378,6 +379,8 @@ class PineconeGCPCluster(pulumi.ComponentResource):
                 ],
             ),
         )
+
+        pulumi.export("installer_version", __version__)
 
         self.register_outputs(
             {
