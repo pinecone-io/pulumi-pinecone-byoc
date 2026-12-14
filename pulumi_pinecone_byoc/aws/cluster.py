@@ -30,7 +30,7 @@ from ..common.providers import (
 from ..common.registry import AWS_REGISTRY
 from ..common.uninstaller import ClusterUninstaller
 from .dns import DNS
-from .ebs_encryption import EbsEncryption, EbsEncryptionGuard, ebs_kms_key_arn_problem
+from .ebs_encryption import EbsEncryptionGuard
 from .eks import EKS
 from .k8s_addons import K8sAddons
 from .nlb import NLB
@@ -96,21 +96,12 @@ class PineconeAWSClusterArgs:
     kms_key_arn: str | None = None
 
     ebs_encryption: bool = False
-    ebs_kms_key_arn: str | None = None
 
     # tags
     tags: dict[str, str] | None = None
 
     def __post_init__(self):
         apply_defaults(self)
-        if self.ebs_kms_key_arn and not self.ebs_encryption:
-            raise ValueError(
-                "ebs_kms_key_arn is set but ebs_encryption is not: set both or neither"
-            )
-        if self.ebs_kms_key_arn:
-            problem = ebs_kms_key_arn_problem(self.ebs_kms_key_arn, self.region)
-            if problem:
-                raise ValueError(f"ebs_kms_key_arn: {problem}")
 
 
 class PineconeAWSCluster(pulumi.ComponentResource):
@@ -328,24 +319,7 @@ class PineconeAWSCluster(pulumi.ComponentResource):
             f"{config.resource_prefix}-ebs-encryption-guard",
             kubeconfig=self._eks.kubeconfig.apply(json.dumps),
             ebs_encryption=args.ebs_encryption,
-            ebs_kms_key_arn=args.ebs_kms_key_arn,
             opts=pulumi.ResourceOptions(parent=self, depends_on=[self._eks]),
-        )
-
-        self._ebs_encryption = (
-            EbsEncryption(
-                f"{config.resource_prefix}-ebs-encryption",
-                config,
-                account_id=caller_identity.account_id,
-                csi_role=self._k8s_addons.ebs_csi_role,
-                resource_suffix=self._resource_suffix,
-                key_arn=args.ebs_kms_key_arn,
-                opts=pulumi.ResourceOptions(
-                    parent=self, depends_on=[self._ebs_guard, self._k8s_addons]
-                ),
-            )
-            if args.ebs_encryption
-            else None
         )
 
         self._amp_access = AmpAccess(
@@ -500,7 +474,6 @@ class PineconeAWSCluster(pulumi.ComponentResource):
             "custom_ami_id": args.custom_ami_id,
             "default_node_arch": config.default_node_arch,
             "ebs_encryption": args.ebs_encryption,
-            "ebs_kms_key_arn": self._ebs_encryption.key_arn if self._ebs_encryption else None,
         }
 
         self._k8s_configmaps = K8sConfigMaps(
@@ -521,7 +494,6 @@ class PineconeAWSCluster(pulumi.ComponentResource):
                     self._dns,
                     self._s3,
                     self._ebs_guard,
-                    *([self._ebs_encryption] if self._ebs_encryption else []),
                 ],
             ),
         )
@@ -596,7 +568,6 @@ class PineconeAWSCluster(pulumi.ComponentResource):
                 "amp_sigv4_role_arn": self._amp_access.pinecone_role_arn,
                 "amp_ingest_role_arn": self._k8s_addons.amp_ingest_role.arn,
                 "vpc_endpoint_service_name": self._nlb.vpc_endpoint_service.service_name,
-                "ebs_kms_key_arn": self._ebs_encryption.key_arn if self._ebs_encryption else None,
             }
         )
 
