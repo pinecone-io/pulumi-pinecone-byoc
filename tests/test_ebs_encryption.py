@@ -23,6 +23,21 @@ def storage_class(name, provisioner):
     return SimpleNamespace(metadata=SimpleNamespace(name=name), provisioner=provisioner)
 
 
+def volume(name, storage_class, phase="Bound", claim_of=None, driver="ebs.csi.aws.com"):
+    return SimpleNamespace(
+        metadata=SimpleNamespace(name=name),
+        spec=SimpleNamespace(
+            storage_class_name=storage_class,
+            aws_elastic_block_store=None,
+            csi=SimpleNamespace(driver=driver) if driver else None,
+            claim_ref=SimpleNamespace(namespace=claim_of[0], name=claim_of[1])
+            if claim_of
+            else None,
+        ),
+        status=SimpleNamespace(phase=phase),
+    )
+
+
 CLASSES = [
     storage_class("fdb-ssd-retain", "ebs.csi.aws.com"),
     storage_class("gp2", "kubernetes.io/aws-ebs"),
@@ -37,9 +52,23 @@ def test_only_claims_on_ebs_classes_are_volumes_the_setting_concerns():
         claim("pc-executors", "local", "nvme-disks"),
     ]
 
-    assert ebs_volumes(CLASSES, claims) == [
+    assert ebs_volumes(CLASSES, claims, []) == [
         "default/scratch (gp2)",
         "foundationdb/fdb-storage-1 (fdb-ssd-retain)",
+    ]
+
+
+def test_a_retained_volume_whose_claim_is_gone_still_counts():
+    claims = [claim("foundationdb", "fdb-storage-1", "fdb-ssd-retain")]
+    volumes = [
+        volume("pvc-held", "fdb-ssd-retain", claim_of=("foundationdb", "fdb-storage-1")),
+        volume("pvc-kept", "fdb-ssd-retain", "Released", ("foundationdb", "fdb-storage-2")),
+        volume("pvc-local", "nvme-disks", driver=None),
+    ]
+
+    assert ebs_volumes(CLASSES, claims, volumes) == [
+        "foundationdb/fdb-storage-1 (fdb-ssd-retain)",
+        "pvc-kept (Released, fdb-ssd-retain)",
     ]
 
 
@@ -87,6 +116,19 @@ def test_turning_it_on_where_volumes_exist_fails_the_up(volumes):
 
     with pytest.raises(Exception, match="chosen at install"):
         _GuardProvider().create({"kubeconfig": "{}", **ON})
+
+
+def test_the_preview_refuses_turning_it_on_for_an_installed_cell_taking_the_guard(volumes):
+    volumes.found.append("foundationdb/fdb-storage-1 (fdb-ssd-retain)")
+
+    with pytest.raises(Exception, match="chosen at install"):
+        _GuardProvider().check({}, {"kubeconfig": "{}", **ON})
+
+
+def test_the_preview_of_a_new_cluster_leaves_the_check_to_the_create(volumes):
+    _GuardProvider().check({}, {"kubeconfig": pulumi.runtime.rpc.UNKNOWN, **ON})
+
+    assert volumes.asked == []
 
 
 def test_a_fresh_cluster_takes_encryption(volumes):
