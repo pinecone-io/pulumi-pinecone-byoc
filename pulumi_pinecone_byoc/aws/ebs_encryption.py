@@ -8,6 +8,8 @@ from pulumi.dynamic import CreateResult, DiffResult, Resource, ResourceProvider
 
 EBS_PROVISIONERS = ("ebs.csi.aws.com", "kubernetes.io/aws-ebs")
 
+ENCRYPTED_CLASSES = ("fdb-ssd-retain", "gp2-csi-tagged")
+
 
 def _is_ebs_volume(volume: Any) -> bool:
     spec = volume.spec
@@ -23,10 +25,17 @@ def has_ebs_volumes(storage_classes: list[Any], claims: list[Any], volumes: list
     )
 
 
-def _cluster_has_ebs_volumes(kubeconfig: str) -> bool:
+def encryption_for(storage_classes: list[Any], claims: list[Any], volumes: list[Any]) -> bool:
+    ours = [sc for sc in storage_classes if sc.metadata.name in ENCRYPTED_CLASSES]
+    if ours:
+        return all((sc.parameters or {}).get("encrypted") == "true" for sc in ours)
+    return not has_ebs_volumes(storage_classes, claims, volumes)
+
+
+def _read_encryption(kubeconfig: str) -> bool:
     kube_config.load_kube_config_from_dict(json.loads(kubeconfig))
     core = kube_client.CoreV1Api()
-    return has_ebs_volumes(
+    return encryption_for(
         kube_client.StorageV1Api().list_storage_class().items,
         core.list_persistent_volume_claim_for_all_namespaces().items,
         core.list_persistent_volume().items,
@@ -35,7 +44,7 @@ def _cluster_has_ebs_volumes(kubeconfig: str) -> bool:
 
 class _EbsEncryptionProvider(ResourceProvider):
     def create(self, props: dict[str, Any]) -> CreateResult:
-        enabled = not _cluster_has_ebs_volumes(props["kubeconfig"])
+        enabled = _read_encryption(props["kubeconfig"])
         return CreateResult(id_="ebs-encryption", outs={**props, "enabled": enabled})
 
     def diff(self, _id: str, _olds: dict[str, Any], _news: dict[str, Any]) -> DiffResult:
