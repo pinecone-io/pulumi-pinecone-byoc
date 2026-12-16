@@ -503,6 +503,7 @@ class PineconeAWSCluster(pulumi.ComponentResource):
                 parent=self,
                 depends_on=[
                     self._api_key,
+                    self._s3,
                     self._pinetools.ns,
                     self._pinetools.sa,
                     self._pinetools.crb,

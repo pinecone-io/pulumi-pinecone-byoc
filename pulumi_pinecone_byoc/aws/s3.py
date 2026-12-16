@@ -9,6 +9,8 @@ import pulumi_aws as aws
 
 from config.aws import AWSConfig
 
+from .bucket_emptier import BucketEmptier
+
 # https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html
 AWS_S3_BUCKET_NAME_LIMIT = 63
 
@@ -105,6 +107,16 @@ class S3Buckets(pulumi.ComponentResource):
             tags=full_bucket_name.apply(lambda bn: self.config.tags(Name=bn)),
             opts=opts,
         )
+
+        if self._force_destroy:
+            BucketEmptier(
+                f"{name}-emptier",
+                bucket=bucket.id,
+                region=self.config.region,
+                opts=pulumi.ResourceOptions.merge(
+                    opts, pulumi.ResourceOptions(depends_on=[bucket])
+                ),
+            )
 
         aws.s3.BucketVersioning(
             f"{name}-versioning",
