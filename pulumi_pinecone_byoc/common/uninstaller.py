@@ -17,9 +17,35 @@ from pulumi.dynamic import (
 
 UNINSTALL_POD_ANNOTATIONS = {"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}
 
+OWN_RELEASES = {
+    ("kube-system", "aws-load-balancer-controller"),
+    ("kube-system", "cluster-autoscaler"),
+}
+
+IMAGE_PULL_FAILURES = ("ErrImagePull", "ImagePullBackOff", "InvalidImageName")
+
+IMAGE_PULL_GRACE_SECONDS = 120
+
 
 def job_has_failed(status: Any) -> bool:
     return any(c.type == "Failed" and c.status == "True" for c in status.conditions or [])
+
+
+def installed_releases(helm_secrets: list[Any]) -> list[str]:
+    releases = {
+        (s.metadata.namespace, (s.metadata.labels or {}).get("name", s.metadata.name))
+        for s in helm_secrets
+    }
+    return sorted(f"{ns}/{name}" for ns, name in releases - OWN_RELEASES)
+
+
+def image_pull_failure(pods: list[Any]) -> str | None:
+    for pod in pods:
+        for status in (pod.status and pod.status.container_statuses) or []:
+            waiting = status.state and status.state.waiting
+            if waiting and waiting.reason in IMAGE_PULL_FAILURES:
+                return waiting.message or waiting.reason
+    return None
 
 
 class ClusterUninstallerProvider(ResourceProvider):
@@ -86,6 +112,13 @@ class ClusterUninstallerProvider(ResourceProvider):
         # so delete all PDBs first to unblock node drain during infrastructure teardown
         if _props.get("cloud") == "azure":
             self._delete_all_pdbs(policy_v1)
+
+        releases = installed_releases(
+            core_v1.list_secret_for_all_namespaces(label_selector="owner=helm").items
+        )
+        if not releases:
+            pulumi.log.info("No Pinecone release is installed in the cluster; nothing to uninstall")
+            return
 
         namespace = "pc-control-plane"
         job_name = f"pinetools-uninstall-{uuid.uuid4().hex[:8]}"
@@ -200,6 +233,24 @@ class ClusterUninstallerProvider(ResourceProvider):
                         f"Uninstall job {job_name} failed. "
                         f"Run 'pulumi destroy' again to retry.\n"
                         f"Logs:\n{logs}"
+                    )
+
+                pods = core_v1.list_namespaced_pod(
+                    namespace=namespace,
+                    label_selector=f"job-name={job_name}",
+                ).items
+                failure = image_pull_failure(pods)
+                if failure and elapsed >= IMAGE_PULL_GRACE_SECONDS:
+                    with contextlib.suppress(ApiException):
+                        batch_v1.delete_namespaced_job(
+                            name=job_name, namespace=namespace, propagation_policy="Background"
+                        )
+                    raise Exception(
+                        f"Uninstall job {job_name} cannot pull {pinetools_image}: {failure}. "
+                        f"{len(releases)} Pinecone release(s) are installed "
+                        f"({', '.join(releases[:5])}), so the cluster cannot be torn down "
+                        "without them uninstalled. Set pinecone-version to a version that "
+                        "exists, run 'pulumi up', then 'pulumi destroy' again."
                     )
 
                 pulumi.log.info(
