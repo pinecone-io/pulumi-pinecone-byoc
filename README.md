@@ -180,11 +180,13 @@ data: its StorageClasses (`fdb-ssd-retain`, `gp2-csi-tagged`) carry `encrypted: 
 no `kmsKeyId`, so EBS uses the account's default EBS key in the region. That is the AWS
 managed `aws/ebs` key unless the account set its own. If the account's default is a
 customer managed key, its key policy must let the EBS CSI driver's role use it through EC2;
-otherwise volume claims stay Pending at install.
+otherwise volume claims stay Pending at install. The wizard's preflight checks warn when the
+default is customer managed.
 
 A cluster installed before this keeps its unencrypted volumes. A StorageClass's parameters
-and a bound volume's StorageClass cannot change, so the choice is made once, from whether the
-cluster already has EBS volumes, and never revisited. Nothing is migrated. To encrypt an
+and a bound volume's StorageClass cannot change, so the choice is made once and never
+revisited: from `fdb-ssd-retain` / `gp2-csi-tagged` if the cluster already has them, otherwise
+from whether it has any EBS volumes. Nothing is migrated. To encrypt an
 installed cluster's volumes, contact Pinecone support.
 
 Node root volumes (container images, logs, pod scratch space) are not covered.

@@ -23,6 +23,12 @@ BLUE = "#002BFF"
 
 PINECONE_VERSION = "main-f18d56f"
 
+EBS_CUSTOMER_KEY_NOTE = (
+    "Persistent volumes are encrypted with the account's default EBS key. If it is "
+    "customer managed, its key policy must let the cluster's EBS CSI driver role use it "
+    "through EC2, or volume claims stay Pending at install."
+)
+
 CERTIFICATE_NAME_MAX_LENGTH = 64
 PINECONE_HOSTED_DOMAIN = "pinecone.io"
 PRIVATE_CERTIFICATE_LABEL = "private"
@@ -125,6 +131,7 @@ class PreflightResult:
     passed: bool
     message: str
     details: str | None = None
+    warning: bool = False
 
 
 class NonInteractiveInputRequired(Exception):
@@ -655,6 +662,7 @@ class AWSPreflightChecker:
         self.ec2 = boto3.client("ec2", region_name=region)
         self.eks = boto3.client("eks", region_name=region)
         self.servicequotas = boto3.client("service-quotas", region_name=region)
+        self.kms = boto3.client("kms", region_name=region)
 
     def run_checks(self) -> bool:
         # deploying into their VPC asks nothing of our own VPC, gateway or EIP quota,
@@ -671,6 +679,7 @@ class AWSPreflightChecker:
                 ("EKS Clusters", self._check_eks_cluster_quota),
                 ("Network Load Balancers", self._check_nlb_quota),
                 ("Instance Types", self._check_instance_types),
+                ("EBS Default Key", self._check_ebs_default_key),
             ]
         elif self.vpc_id:
             checks = [
@@ -684,6 +693,7 @@ class AWSPreflightChecker:
                 ("Network Load Balancers", self._check_nlb_quota),
                 ("Availability Zones", self._check_az_availability),
                 ("Instance Types", self._check_instance_types),
+                ("EBS Default Key", self._check_ebs_default_key),
             ]
         else:
             checks = [
@@ -695,6 +705,7 @@ class AWSPreflightChecker:
                 ("Network Load Balancers", self._check_nlb_quota),
                 ("Availability Zones", self._check_az_availability),
                 ("Instance Types", self._check_instance_types),
+                ("EBS Default Key", self._check_ebs_default_key),
                 ("VPC CIDR", self._check_cidr_conflicts),
             ]
 
@@ -704,18 +715,47 @@ class AWSPreflightChecker:
 
             # print the result that was just added
             r = self.results[-1]
-            status = "✓" if r.passed else "✗"
-            color = "green" if r.passed else "red"
+            status, color = ("⚠", "yellow") if r.warning else ("✓", "green")
+            if not r.passed:
+                status, color = "✗", "red"
             console.print(f"  [{color}]{status}[/] {r.name}: {r.message}")
-            if r.details and not r.passed:
+            if r.details and (r.warning or not r.passed):
                 console.print(f"    [dim]{r.details}[/]")
 
         failed = [r for r in self.results if not r.passed]
         return len(failed) == 0
 
-    def _add_result(self, name: str, passed: bool, message: str, details: str | None = None):
-        result = PreflightResult(name, passed, message, details)
+    def _add_result(
+        self,
+        name: str,
+        passed: bool,
+        message: str,
+        details: str | None = None,
+        warning: bool = False,
+    ):
+        result = PreflightResult(name, passed, message, details, warning)
         self.results.append(result)
+
+    def _check_ebs_default_key(self):
+        name = "EBS Default Key"
+        try:
+            key_id = self.ec2.get_ebs_default_kms_key_id()["KmsKeyId"]
+            manager = self.kms.describe_key(KeyId=key_id)["KeyMetadata"]["KeyManager"]
+        except Exception as e:
+            self._add_result(
+                name,
+                True,
+                "could not read the account's default EBS key",
+                f"{EBS_CUSTOMER_KEY_NOTE} ({e})",
+                warning=True,
+            )
+            return
+        if manager == "AWS":
+            self._add_result(name, True, "AWS managed")
+        else:
+            self._add_result(
+                name, True, f"customer managed ({key_id})", EBS_CUSTOMER_KEY_NOTE, warning=True
+            )
 
     def _get_quota(self, service_code: str, quota_code: str) -> float | None:
         try:
