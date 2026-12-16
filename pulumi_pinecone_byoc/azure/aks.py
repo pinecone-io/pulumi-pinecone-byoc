@@ -189,6 +189,7 @@ class AKS(pulumi.ComponentResource):
             lambda oidc: oidc.issuer_url if oidc else ""
         )
         self._kubelet_identity_object_id = kubelet_identity.principal_id
+        self._kubelet_identity_client_id = kubelet_identity.client_id
         self._cluster_identity = cluster_identity
 
         self.register_outputs(
@@ -312,6 +313,10 @@ class AKS(pulumi.ComponentResource):
     @property
     def kubelet_identity_object_id(self) -> pulumi.Output[str]:
         return self._kubelet_identity_object_id
+
+    @property
+    def kubelet_identity_client_id(self) -> pulumi.Output[str]:
+        return self._kubelet_identity_client_id
 
     @property
     def cluster_identity(self) -> managedidentity.UserAssignedIdentity:
