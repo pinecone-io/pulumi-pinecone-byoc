@@ -1496,7 +1496,7 @@ class AWSPreflightChecker:
 
 class AWSSetupWizard(BaseSetupWizard):
     CONTROL_PLANE_KEYS = ("global-env", "api-url", "auth0-domain", "gcp-project")
-    TOTAL_STEPS = 18
+    TOTAL_STEPS = 17
     HEADER_TITLE = "Pinecone BYOC Setup Wizard"
     HEADER_SUBTITLE = "This wizard will set up everything you need to deploy Pinecone BYOC."
     DEFAULT_CIDR = "10.0.0.0/20"
@@ -1606,7 +1606,6 @@ class AWSSetupWizard(BaseSetupWizard):
         self._warn_of_eip_shortfall(region, azs, eip_headroom)
         custom_ami_id = self._get_custom_ami_id()
         kms_key_arn = self._get_kms_key_arn()
-        ebs_encryption = self._get_ebs_encryption()
         vpc_id = self._get_existing_vpc(region)
         if not vpc_id and not self._eips_allow_a_new_vpc(region, azs, eip_headroom):
             return False
@@ -1661,7 +1660,6 @@ class AWSSetupWizard(BaseSetupWizard):
             tags,
             custom_ami_id=custom_ami_id,
             kms_key_arn=kms_key_arn,
-            ebs_encryption=ebs_encryption,
             vpc_id=vpc_id,
             route_table_ids=route_table_ids,
             private_subnet_ids=private_subnet_ids,
@@ -2238,25 +2236,6 @@ class AWSSetupWizard(BaseSetupWizard):
         )
         return arn or None
 
-    def _get_ebs_encryption(self) -> bool:
-        console.print()
-        console.print(f"  {self._step('Volume Encryption (Optional)')}")
-        console.print(
-            "  [dim]Encrypt the cluster's EBS persistent volumes (FoundationDB, Prometheus) "
-            "with the account's default EBS key.[/]"
-        )
-        console.print(
-            "  [dim]Chosen at install: it cannot be turned on or off once the cluster has "
-            "volumes.[/]"
-        )
-        console.print()
-        response = self._prompt(
-            "Encrypt persistent volumes (EBS)? (Y/n)",
-            "Y",
-            key="PINECONE_EBS_ENCRYPTION",
-        )
-        return self._yes(response)
-
     def _run_preflight_checks(
         self,
         region: str,
@@ -2308,7 +2287,6 @@ class AWSSetupWizard(BaseSetupWizard):
         tags: dict[str, str],
         custom_ami_id: str | None = None,
         kms_key_arn: str | None = None,
-        ebs_encryption: bool = False,
         vpc_id: str | None = None,
         route_table_ids: dict[str, str] | None = None,
         private_subnet_ids: list[str] | None = None,
@@ -2363,7 +2341,6 @@ cluster = PineconeAWSCluster(
         parent_zone_id=config.get("parent-zone-id"),
         custom_ami_id=config.get("custom-ami-id"),
         kms_key_arn=config.get("kms-key-arn"),
-        ebs_encryption=config.get_bool("ebs-encryption") or False,
         tags=config.get_object("tags"),
         existing_vpc_id=config.get("existing-vpc-id"),
         existing_route_table_ids=config.get_object("existing-route-table-ids"),
@@ -2413,8 +2390,6 @@ if config.get_bool("public-access-enabled") is False:
         # add customer KMS key ARN if provided
         if kms_key_arn:
             config_content += f"  {project_name}:kms-key-arn: {kms_key_arn}\n"
-
-        config_content += f"  {project_name}:ebs-encryption: {str(ebs_encryption).lower()}\n"
 
         # the VPC to deploy into, and which of their route tables our subnets use
         if vpc_id:

@@ -30,7 +30,7 @@ from ..common.providers import (
 from ..common.registry import AWS_REGISTRY
 from ..common.uninstaller import ClusterUninstaller
 from .dns import DNS
-from .ebs_encryption import EbsEncryptionGuard
+from .ebs_encryption import EbsEncryption
 from .eks import EKS
 from .k8s_addons import K8sAddons
 from .nlb import NLB
@@ -94,8 +94,6 @@ class PineconeAWSClusterArgs:
 
     # KMS key ARN for encrypting S3
     kms_key_arn: str | None = None
-
-    ebs_encryption: bool = False
 
     # tags
     tags: dict[str, str] | None = None
@@ -315,10 +313,9 @@ class PineconeAWSCluster(pulumi.ComponentResource):
             opts=pulumi.ResourceOptions(parent=self, depends_on=[self._eks, self._dns]),
         )
 
-        self._ebs_guard = EbsEncryptionGuard(
-            f"{config.resource_prefix}-ebs-encryption-guard",
+        self._ebs_encryption = EbsEncryption(
+            f"{config.resource_prefix}-ebs-encryption",
             kubeconfig=self._eks.kubeconfig.apply(json.dumps),
-            ebs_encryption=args.ebs_encryption,
             opts=pulumi.ResourceOptions(parent=self, depends_on=[self._eks]),
         )
 
@@ -473,7 +470,7 @@ class PineconeAWSCluster(pulumi.ComponentResource):
             "base64_encoded_user_data": self._eks.base64_encoded_user_data,
             "custom_ami_id": args.custom_ami_id,
             "default_node_arch": config.default_node_arch,
-            "ebs_encryption": args.ebs_encryption,
+            "ebs_encryption": self._ebs_encryption.enabled,
         }
 
         self._k8s_configmaps = K8sConfigMaps(
@@ -487,15 +484,7 @@ class PineconeAWSCluster(pulumi.ComponentResource):
             region=args.region,
             public_access_enabled=args.public_access_enabled,
             pulumi_outputs=pulumi_outputs,
-            opts=pulumi.ResourceOptions(
-                parent=self,
-                depends_on=[
-                    self._eks,
-                    self._dns,
-                    self._s3,
-                    self._ebs_guard,
-                ],
-            ),
+            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._eks, self._dns, self._s3]),
         )
 
         self._ecr_refresher = RegistryCredentialRefresher(
