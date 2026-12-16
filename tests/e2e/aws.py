@@ -51,6 +51,12 @@ def grant_cluster_admin(cluster, region):
     return principal
 
 
+def unencrypted_volumes(volume_ids, region):
+    ec2 = boto3.client("ec2", region_name=region)
+    pages = ec2.get_paginator("describe_volumes").paginate(VolumeIds=list(volume_ids))
+    return [v["VolumeId"] for page in pages for v in page["Volumes"] if not v["Encrypted"]]
+
+
 def list_clusters(region):
     eks = boto3.client("eks", region_name=region)
     return {

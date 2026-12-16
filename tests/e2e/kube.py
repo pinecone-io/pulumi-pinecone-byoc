@@ -56,6 +56,24 @@ def kubectl(kubeconfig, *args, timeout=180):
     return result
 
 
+def storage_class_parameters(kubeconfig, name):
+    got = kubectl(kubeconfig, "get", "storageclass", name, "-o", "json")
+    if got.returncode != 0:
+        raise AssertionError(f"could not read StorageClass {name}: {got.stderr.strip()}")
+    return json.loads(got.stdout).get("parameters", {})
+
+
+def ebs_volume_ids(kubeconfig):
+    listed = kubectl(kubeconfig, "get", "pv", "-o", "json")
+    if listed.returncode != 0:
+        raise AssertionError(f"could not list PersistentVolumes: {listed.stderr.strip()}")
+    return {
+        pv["metadata"]["name"]: pv["spec"]["csi"]["volumeHandle"]
+        for pv in json.loads(listed.stdout).get("items", [])
+        if pv["spec"].get("csi", {}).get("driver") == "ebs.csi.aws.com"
+    }
+
+
 def ingresses_in(kubeconfig, namespace):
     listed = kubectl(kubeconfig, "-n", namespace, "get", "ingress", "-o", "json")
     if listed.returncode != 0:
