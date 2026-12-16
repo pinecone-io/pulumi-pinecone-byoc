@@ -245,13 +245,12 @@ class ClusterUninstallerProvider(ResourceProvider):
                         batch_v1.delete_namespaced_job(
                             name=job_name, namespace=namespace, propagation_policy="Background"
                         )
-                    raise Exception(
+                    pulumi.log.warn(
                         f"Uninstall job {job_name} cannot pull {pinetools_image}: {failure}. "
-                        f"{len(releases)} Pinecone release(s) are installed "
-                        f"({', '.join(releases[:5])}), so the cluster cannot be torn down "
-                        "without them uninstalled. Set pinecone-version to a version that "
-                        "exists, run 'pulumi up', then 'pulumi destroy' again."
+                        f"Skipping the uninstall of {len(releases)} Pinecone release(s) "
+                        f"({', '.join(releases[:5])}); the teardown goes on without it."
                     )
+                    return
 
                 pulumi.log.info(
                     f"Waiting for uninstall job {job_name}... "
