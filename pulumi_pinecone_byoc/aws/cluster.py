@@ -30,6 +30,7 @@ from ..common.providers import (
 from ..common.registry import AWS_REGISTRY
 from ..common.uninstaller import ClusterUninstaller
 from .dns import DNS
+from .ebs_encryption import EbsEncryption
 from .eks import EKS
 from .k8s_addons import K8sAddons
 from .nlb import NLB
@@ -312,6 +313,12 @@ class PineconeAWSCluster(pulumi.ComponentResource):
             opts=pulumi.ResourceOptions(parent=self, depends_on=[self._eks, self._dns]),
         )
 
+        self._ebs_encryption = EbsEncryption(
+            f"{config.resource_prefix}-ebs-encryption",
+            kubeconfig=self._eks.kubeconfig.apply(json.dumps),
+            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._eks]),
+        )
+
         self._amp_access = AmpAccess(
             f"{config.resource_prefix}-amp-access",
             AmpAccessArgs(
@@ -463,6 +470,7 @@ class PineconeAWSCluster(pulumi.ComponentResource):
             "base64_encoded_user_data": self._eks.base64_encoded_user_data,
             "custom_ami_id": args.custom_ami_id,
             "default_node_arch": config.default_node_arch,
+            "ebs_encryption": self._ebs_encryption.enabled,
         }
 
         self._k8s_configmaps = K8sConfigMaps(
