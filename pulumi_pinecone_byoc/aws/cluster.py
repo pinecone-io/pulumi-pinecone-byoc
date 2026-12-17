@@ -16,16 +16,13 @@ from ..common.pinetools import Pinetools
 from ..common.providers import (
     AmpAccess,
     AmpAccessArgs,
-    ApiKey,
-    ApiKeyArgs,
     CpgwApiKey,
     CpgwApiKeyArgs,
     DatadogApiKey,
     DatadogApiKeyArgs,
     Environment,
     EnvironmentArgs,
-    ServiceAccount,
-    ServiceAccountArgs,
+    RetiredApiKey,
 )
 from ..common.registry import AWS_REGISTRY
 from ..common.uninstaller import ClusterUninstaller
@@ -161,28 +158,9 @@ class PineconeAWSCluster(pulumi.ComponentResource):
             opts=pulumi.ResourceOptions(parent=self, depends_on=[self._environment]),
         )
 
-        self._service_account = ServiceAccount(
-            f"{config.resource_prefix}-service-account",
-            ServiceAccountArgs(
-                name=self._cell_name.apply(lambda cn: f"{cn}-sa"),
-                api_url=args.api_url,
-                secret=self._cpgw_api_key.key,
-            ),
-            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._cpgw_api_key]),
-        )
-
-        self._api_key = ApiKey(
+        RetiredApiKey(
             f"{config.resource_prefix}-api-key",
-            ApiKeyArgs(
-                org_id=self._environment.org_id,
-                project_name="__SLI__",
-                key_name=self._cell_name.apply(lambda cn: f"{cn}-key"),
-                api_url=args.api_url,
-                auth0_domain=args.auth0_domain,
-                auth0_client_id=self._service_account.client_id,
-                auth0_client_secret=self._service_account.client_secret,
-            ),
-            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._service_account]),
+            opts=pulumi.ResourceOptions(parent=self, retain_on_delete=True),
         )
 
         self._datadog_api_key = DatadogApiKey(
@@ -371,11 +349,10 @@ class PineconeAWSCluster(pulumi.ComponentResource):
             f"{config.resource_prefix}-k8s-secrets",
             k8s_provider=self._eks.provider,
             cpgw_api_key=self._cpgw_api_key.key,
-            gcps_api_key=self._api_key.value,
             dd_api_key=self._datadog_api_key.api_key,
             opts=pulumi.ResourceOptions(
                 parent=self,
-                depends_on=[self._eks, self._api_key, self._datadog_api_key],
+                depends_on=[self._eks, self._datadog_api_key],
             ),
         )
 
@@ -455,7 +432,6 @@ class PineconeAWSCluster(pulumi.ComponentResource):
             "aws_subnet_ids": self._vpc.private_subnet_ids,
             "image_registry": AWS_REGISTRY.base_url,
             "gcp_project": args.gcp_project,
-            "sli_checkers_project_id": self._api_key.project_id,
             "aws_storage_integration_role_arn": self._storage_integration_role.arn,
             "customer_tags": args.tags or {},
             "public_access_enabled": args.public_access_enabled,
@@ -510,7 +486,6 @@ class PineconeAWSCluster(pulumi.ComponentResource):
             opts=pulumi.ResourceOptions(
                 parent=self,
                 depends_on=[
-                    self._api_key,
                     self._pinetools.ns,
                     self._pinetools.sa,
                     self._pinetools.crb,
@@ -537,14 +512,10 @@ class PineconeAWSCluster(pulumi.ComponentResource):
                 "certificate_arn": self._dns.certificate_arn,
                 "environment_id": self._environment.id,
                 "environment_name": self._environment.env_name,
-                "service_account_id": self._service_account.id,
-                "service_account_client_id": self._service_account.client_id,
-                "api_key_project_id": self._api_key.project_id,
                 "alb_controller_role_arn": self._k8s_addons.alb_controller_role.arn,
                 "cluster_autoscaler_role_arn": self._k8s_addons.cluster_autoscaler_role.arn,
                 "external_dns_role_arn": self._k8s_addons.external_dns_role.arn,
                 "subdomain": self._subdomain,
-                "sli_checkers_project_id": self._api_key.project_id,
                 "cpgw_api_key": self._k8s_secrets.cpgw_api_key,
                 "cpgw_admin_api_key_id": self._cpgw_api_key.key_id,
                 "datadog_api_key_id": self._datadog_api_key.key_id,
@@ -694,40 +665,8 @@ class PineconeAWSCluster(pulumi.ComponentResource):
         return self._environment.env_name
 
     @property
-    def service_account(self) -> ServiceAccount:
-        return self._service_account
-
-    @property
-    def service_account_id(self) -> pulumi.Output[str]:
-        return self._service_account.id
-
-    @property
-    def service_account_client_id(self) -> pulumi.Output[str]:
-        return self._service_account.client_id
-
-    @property
-    def service_account_client_secret(self) -> pulumi.Output[str]:
-        return self._service_account.client_secret
-
-    @property
-    def api_key(self) -> ApiKey:
-        return self._api_key
-
-    @property
-    def api_key_value(self) -> pulumi.Output[str]:
-        return self._api_key.value
-
-    @property
-    def api_key_project_id(self) -> pulumi.Output[str]:
-        return self._api_key.project_id
-
-    @property
     def subdomain(self) -> pulumi.Output[str]:
         return self._subdomain
-
-    @property
-    def sli_checkers_project_id(self) -> pulumi.Output[str]:
-        return self._api_key.project_id
 
     @property
     def cpgw_api_key(self) -> pulumi.Output[str]:

@@ -225,6 +225,9 @@ class ServiceAccountArgs:
 
 
 class ServiceAccountProvider(ResourceProvider):
+    """Kept for stacks installed earlier: Pulumi unpickles it by import path to delete their
+    service account, so it must stay importable here with a working delete."""
+
     """Provider for managing Pinecone service accounts."""
 
     def create(self, props: dict[str, Any]) -> CreateResult:
@@ -343,6 +346,9 @@ class ApiKeyArgs:
 
 
 class ApiKeyProvider(ResourceProvider):
+    """Kept for stacks installed earlier: Pulumi unpickles it by import path when it reads their
+    state, so it must stay importable here."""
+
     def create(self, props: dict[str, Any]) -> CreateResult:
         from .api import Auth0Config
 
@@ -462,6 +468,28 @@ class ApiKey(Resource):
             full_args,
             opts,
         )
+
+
+class RetiredApiKeyProvider(ResourceProvider):
+    """Holds the state entry of an earlier installer's `ApiKey`, whose delete removed the cell's
+    whole SLI project, so Pulumi never runs that delete. The gateway adopts that project."""
+
+    def create(self, props: dict[str, Any]) -> CreateResult:
+        return CreateResult(id_="retired", outs={})
+
+    def diff(self, _id: str, _olds: dict[str, Any], _news: dict[str, Any]) -> DiffResult:
+        return DiffResult(changes=False)
+
+    def update(self, _id: str, _olds: dict[str, Any], _news: dict[str, Any]) -> UpdateResult:
+        return UpdateResult(outs={})
+
+    def delete(self, _id: str, _props: dict[str, Any]) -> None:
+        return None
+
+
+class RetiredApiKey(Resource):
+    def __init__(self, name: str, opts: pulumi.ResourceOptions | None = None):
+        super().__init__(RetiredApiKeyProvider(), name, {}, opts)
 
 
 class DnsDelegationArgs:
