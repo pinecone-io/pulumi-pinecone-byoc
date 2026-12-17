@@ -81,7 +81,7 @@ class InternalLoadBalancer(pulumi.ComponentResource):
             spec=k8s.core.v1.ServiceSpecArgs(
                 type="LoadBalancer",
                 selector={
-                    "gloo": "gateway-proxy",
+                    "gateway-proxy-id": "gateway-proxy",
                 },
                 ports=[
                     k8s.core.v1.ServicePortArgs(
@@ -119,7 +119,7 @@ class InternalLoadBalancer(pulumi.ComponentResource):
                 spec=k8s.core.v1.ServiceSpecArgs(
                     type="LoadBalancer",
                     selector={
-                        "gloo": "gateway-proxy",
+                        "gateway-proxy-id": "gateway-proxy",
                     },
                     ports=[
                         k8s.core.v1.ServicePortArgs(
