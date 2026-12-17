@@ -28,7 +28,6 @@ class K8sSecrets(pulumi.ComponentResource):
         name: str,
         k8s_provider: pulumi.ProviderResource,
         cpgw_api_key: pulumi.Input[str],
-        gcps_api_key: pulumi.Input[str] | None = None,
         dd_api_key: pulumi.Input[str] | None = None,
         control_db: Any | None = None,
         system_db: Any | None = None,
@@ -76,19 +75,18 @@ class K8sSecrets(pulumi.ComponentResource):
             opts=ns_opts,
         )
 
-        if gcps_api_key is not None:
-            k8s.core.v1.Secret(
-                f"{name}-gcps-api-key",
-                metadata=k8s.meta.v1.ObjectMetaArgs(
-                    name="gcps-api-key",
-                    namespace="external-secrets",
-                ),
-                data={
-                    "api-key": b64(gcps_api_key),
-                },
-                type="Opaque",
-                opts=ns_opts,
-            )
+        # The key-rotator fills it; Pulumi only makes sure it exists.
+        k8s.core.v1.Secret(
+            f"{name}-gcps-api-key",
+            metadata=k8s.meta.v1.ObjectMetaArgs(
+                name="gcps-api-key",
+                namespace="external-secrets",
+            ),
+            type="Opaque",
+            opts=pulumi.ResourceOptions.merge(
+                ns_opts, pulumi.ResourceOptions(ignore_changes=["data", "stringData"])
+            ),
+        )
 
         if dd_api_key is not None:
             k8s.core.v1.Secret(
