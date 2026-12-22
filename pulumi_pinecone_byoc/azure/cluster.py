@@ -327,14 +327,18 @@ class PineconeAzureCluster(pulumi.ComponentResource):
         )
 
         # storage integration: Azure AD app for data-importer blob access
+        # An identity that may only manage the applications it owns has to be named as an owner.
+        owners = [azuread.get_client_config_output().object_id]
         storage_integration_app = azuread.Application(
             f"{config.resource_prefix}-storage-integration-app",
             display_name=self._cell_name.apply(lambda cn: f"{cn}-storage-integration"),
+            owners=owners,
             opts=child_opts,
         )
         storage_integration_sp = azuread.ServicePrincipal(
             f"{config.resource_prefix}-storage-integration-sp",
             client_id=storage_integration_app.client_id,
+            owners=owners,
             opts=child_opts,
         )
         storage_integration_password = azuread.ServicePrincipalPassword(
