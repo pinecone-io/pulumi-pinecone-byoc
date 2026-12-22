@@ -14,7 +14,7 @@ class DNS(pulumi.ComponentResource):
         subdomain: pulumi.Input[str],
         parent_zone_name: pulumi.Input[str],
         api_url: pulumi.Input[str],
-        cpgw_api_key: pulumi.Input[str],
+        environment_id: pulumi.Input[str],
         cell_name: pulumi.Input[str],
         resource_group_name: pulumi.Input[str],
         location: str,
@@ -91,7 +91,7 @@ class DNS(pulumi.ComponentResource):
                 subdomain=subdomain,
                 nameservers=dns_zone.name_servers,
                 api_url=api_url,
-                cpgw_api_key=cpgw_api_key,
+                environment_id=environment_id,
             ),
             opts=pulumi.ResourceOptions(parent=self, depends_on=[dns_zone]),
         )

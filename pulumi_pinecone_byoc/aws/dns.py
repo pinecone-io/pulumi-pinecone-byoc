@@ -13,14 +13,17 @@ from ..common.providers import (
 
 
 class DNS(pulumi.ComponentResource):
+    """Built in two steps. The zone, and the wait for a delegation its owner makes, need
+    only the cell's name and come before anything expensive. A delegation the control plane
+    writes names the environment, so it and the certificates behind it come with
+    `certify`, once the cluster has an environment."""
+
     def __init__(
         self,
         name: str,
         subdomain: pulumi.Input[str],
         fqdn: pulumi.Input[str],
         domain: str,
-        api_url: pulumi.Input[str],
-        cpgw_api_key: pulumi.Input[str],
         pinecone_hosted: bool,
         delegation_wait_seconds: int,
         parent_zone_id: pulumi.Input[str] | None = None,
@@ -28,9 +31,11 @@ class DNS(pulumi.ComponentResource):
     ):
         super().__init__("pinecone:byoc:DNS", name, None, opts)
 
-        child_opts = pulumi.ResourceOptions(parent=self)
+        self._name = name
+        self._pinecone_hosted = pinecone_hosted
+        self._tags = tags = {"pinecone:managed-by": "pulumi"}
 
-        tags = {"pinecone:managed-by": "pulumi"}
+        child_opts = pulumi.ResourceOptions(parent=self)
 
         fqdn = pulumi.Output.from_input(fqdn)
 
@@ -42,6 +47,7 @@ class DNS(pulumi.ComponentResource):
             opts=child_opts,
         )
 
+        self.delegation: aws.route53.Record | DnsDelegation | None
         if parent_zone_id is not None:
             self.delegation = aws.route53.Record(
                 f"{name}-delegation",
@@ -51,17 +57,6 @@ class DNS(pulumi.ComponentResource):
                 records=self.zone.name_servers,
                 ttl=300,
                 allow_overwrite=True,
-                opts=pulumi.ResourceOptions(parent=self, depends_on=[self.zone]),
-            )
-        elif pinecone_hosted:
-            self.delegation = DnsDelegation(
-                f"{name}-delegation",
-                DnsDelegationArgs(
-                    subdomain=subdomain,
-                    nameservers=self.zone.name_servers,
-                    api_url=api_url,
-                    cpgw_api_key=cpgw_api_key,
-                ),
                 opts=pulumi.ResourceOptions(parent=self, depends_on=[self.zone]),
             )
         else:
@@ -101,8 +96,6 @@ class DNS(pulumi.ComponentResource):
                 ),
             )
 
-        delegated = [r for r in (self.delegated or self.delegation,) if r is not None]
-
         # create CNAME records pointing to ingress (public ALB)
         # these enable public access to data plane via the internet-facing ALB
         for cname in DNS_CNAMES:
@@ -117,6 +110,36 @@ class DNS(pulumi.ComponentResource):
                 allow_overwrite=True,
                 opts=child_opts,
             )
+
+        self._fqdn = fqdn
+        self._subdomain = subdomain
+
+    def certify(
+        self,
+        api_url: pulumi.Input[str],
+        environment_id: pulumi.Input[str],
+    ) -> None:
+        name, fqdn, pinecone_hosted, tags = (
+            self._name,
+            self._fqdn,
+            self._pinecone_hosted,
+            self._tags,
+        )
+        child_opts = pulumi.ResourceOptions(parent=self)
+
+        if self.delegation is None and pinecone_hosted:
+            self.delegation = DnsDelegation(
+                f"{name}-delegation",
+                DnsDelegationArgs(
+                    subdomain=self._subdomain,
+                    nameservers=self.zone.name_servers,
+                    api_url=api_url,
+                    environment_id=environment_id,
+                ),
+                opts=pulumi.ResourceOptions(parent=self, depends_on=[self.zone]),
+            )
+
+        delegated = [r for r in (self.delegated or self.delegation,) if r is not None]
 
         # create ACM certificate - include *.svc subdomain for data plane endpoints
         # wildcard certs only match one level, so we need explicit *.svc.{fqdn}
@@ -207,9 +230,6 @@ class DNS(pulumi.ComponentResource):
             validation_record_fqdns=[r.fqdn for r in private_validation_records],
             opts=pulumi.ResourceOptions(parent=self, depends_on=private_validation_records),
         )
-
-        self._fqdn = fqdn
-        self._subdomain = subdomain
 
         self.register_outputs(
             {

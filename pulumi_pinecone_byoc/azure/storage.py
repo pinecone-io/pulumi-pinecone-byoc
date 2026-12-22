@@ -26,8 +26,13 @@ class BlobStorage(pulumi.ComponentResource):
         self.config = config
         self._cell_name = pulumi.Output.from_input(cell_name)
         self._resource_group_name = pulumi.Output.from_input(resource_group_name)
-        child_opts = pulumi.ResourceOptions(parent=self)
-        data_opts = pulumi.ResourceOptions(parent=self, protect=deletion_protection)
+        # what the component waits for its account and containers wait for too, so a destroy
+        # that stops at one of them has not yet deleted anything the component depends on
+        depends_on = opts.depends_on if opts is not None else None
+        child_opts = pulumi.ResourceOptions(parent=self, depends_on=depends_on)
+        data_opts = pulumi.ResourceOptions(
+            parent=self, protect=deletion_protection, depends_on=depends_on
+        )
 
         account_name = self._cell_name.apply(lambda cn: storage_account_name("pc", cn))
 

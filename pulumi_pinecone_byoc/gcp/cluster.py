@@ -6,7 +6,7 @@ import pulumi
 
 from ..common.cred_refresher import RegistryCredentialRefresher
 from ..common.global_control_plane import CONTROL_PLANE_DEFAULTS, apply_defaults
-from ..common.k8s_configmaps import K8sConfigMaps
+from ..common.k8s_configmaps import K8sConfigMaps, workload_token_outputs
 from ..common.k8s_secrets import K8sSecrets
 from ..common.naming import PINECONE_HOSTED_DOMAIN, refuse_a_domain_only_aws_can_be_delegated
 from ..common.naming import cell_name as _cell_name
@@ -14,13 +14,15 @@ from ..common.pinetools import Pinetools
 from ..common.providers import (
     AmpAccess,
     AmpAccessArgs,
-    CpgwApiKey,
-    CpgwApiKeyArgs,
     DatadogApiKey,
     DatadogApiKeyArgs,
     Environment,
     EnvironmentArgs,
+    EnvironmentName,
+    EnvironmentNameArgs,
     RetiredApiKey,
+    SliProject,
+    SliProjectArgs,
 )
 from ..common.registry import GCP_REGISTRY
 from ..common.uninstaller import ClusterUninstaller
@@ -49,11 +51,11 @@ class NodePool:
 @dataclass
 class PineconeGCPClusterArgs:
     # required
-    pinecone_api_key: pulumi.Input[str]
     pinecone_version: str
 
     # gcp specific
     project: str
+
     region: str = "us-central1"
     availability_zones: list[str] = field(
         default_factory=lambda: ["us-central1-a", "us-central1-b"]
@@ -108,47 +110,25 @@ class PineconeGCPCluster(pulumi.ComponentResource):
 
         refuse_a_domain_only_aws_can_be_delegated(args.domain, "gcp")
 
-        self._environment = Environment(
-            f"{config.resource_prefix}-environment",
-            EnvironmentArgs(
+        self._environment_name = EnvironmentName(
+            f"{config.resource_prefix}-environment-name",
+            EnvironmentNameArgs(
                 cloud="gcp",
                 region=args.region,
                 global_env=args.global_env,
                 api_url=args.api_url,
-                secret=args.pinecone_api_key,
-                is_public_endpoint_enabled=args.public_access_enabled,
-                domain=args.domain if args.domain != PINECONE_HOSTED_DOMAIN else None,
             ),
             opts=child_opts,
         )
 
-        self._cell_name = _cell_name(self._environment)
+        self._cell_name = _cell_name(self._environment_name)
 
         # resource_suffix for unique GCP resource names (last 4 chars of cell_name)
         self._resource_suffix = self._cell_name.apply(lambda cn: cn[-4:])
 
-        self._cpgw_api_key = CpgwApiKey(
-            f"{config.resource_prefix}-cpgw-api-key",
-            CpgwApiKeyArgs(
-                environment=self._environment.env_name,
-                api_url=args.api_url,
-                pinecone_api_key=args.pinecone_api_key,
-            ),
-            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._environment]),
-        )
-
         RetiredApiKey(
             f"{config.resource_prefix}-api-key",
             opts=pulumi.ResourceOptions(parent=self, retain_on_delete=True),
-        )
-
-        self._datadog_api_key = DatadogApiKey(
-            f"{config.resource_prefix}-datadog-api-key",
-            DatadogApiKeyArgs(
-                api_url=args.api_url,
-                cpgw_api_key=self._cpgw_api_key.key,
-            ),
-            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._cpgw_api_key]),
         )
 
         self._vpc = VPC(
@@ -167,24 +147,65 @@ class PineconeGCPCluster(pulumi.ComponentResource):
             opts=pulumi.ResourceOptions(parent=self, depends_on=[self._vpc]),
         )
 
+        kubeconfig = self._gke.kubeconfig
+
+        self._environment = Environment(
+            f"{config.resource_prefix}-environment",
+            EnvironmentArgs(
+                cloud="gcp",
+                region=args.region,
+                global_env=args.global_env,
+                api_url=args.api_url,
+                name=self._environment_name.env_name,
+                issuer=self._gke.oidc_issuer_url,
+                kubeconfig=kubeconfig,
+                is_public_endpoint_enabled=args.public_access_enabled,
+                domain=args.domain if args.domain != PINECONE_HOSTED_DOMAIN else None,
+                expected_org_id=self._environment_name.org_id,
+            ),
+            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._gke]),
+        )
+
+        environment = self._environment.env_name
+
+        self._sli_project = SliProject(
+            f"{config.resource_prefix}-sli-project",
+            SliProjectArgs(
+                api_url=args.api_url,
+                environment_id=self._environment.id,
+            ),
+            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._environment]),
+        )
+
+        self._datadog_api_key = DatadogApiKey(
+            f"{config.resource_prefix}-datadog-api-key",
+            DatadogApiKeyArgs(
+                api_url=args.api_url,
+                environment_id=self._environment.id,
+            ),
+            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._environment]),
+        )
+
+        # after the environment, so a destroy that stops at a protected bucket still holding
+        # data has not deregistered the cell
         self._gcs = GCSBuckets(
             f"{config.resource_prefix}-gcs",
             config,
             self._cell_name,
             force_destroy=not args.deletion_protection,
-            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._gke]),
+            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._gke, self._environment]),
         )
 
-        self._subdomain = self._environment.env_name
+        self._subdomain = environment
 
         self._dns = DNS(
             f"{config.resource_prefix}-dns",
             subdomain=self._subdomain.apply(lambda name: name.removesuffix(".byoc")),
             parent_zone_name=f"byoc.{args.domain}",
             api_url=args.api_url,
-            cpgw_api_key=self._cpgw_api_key.key,
+            environment_id=self._environment.id,
             cell_name=self._cell_name,
-            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._cpgw_api_key]),
+            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._environment]),
         )
 
         self._k8s_addons = K8sAddons(
@@ -212,15 +233,10 @@ class PineconeGCPCluster(pulumi.ComponentResource):
         self._k8s_secrets = K8sSecrets(
             f"{config.resource_prefix}-k8s-secrets",
             k8s_provider=self._gke.k8s_provider,
-            cpgw_api_key=self._cpgw_api_key.key,
             dd_api_key=self._datadog_api_key.api_key,
             opts=pulumi.ResourceOptions(
                 parent=self,
-                depends_on=[
-                    self._gke,
-                    self._cpgw_api_key,
-                    self._datadog_api_key,
-                ],
+                depends_on=[self._gke, self._datadog_api_key],
             ),
         )
 
@@ -238,9 +254,9 @@ class PineconeGCPCluster(pulumi.ComponentResource):
             AmpAccessArgs(
                 workload_role_arn=f"arn:aws:iam::{args.amp_aws_account_id}:user/AmpCpgwIamManagerUser",
                 api_url=args.api_url,
-                cpgw_api_key=self._cpgw_api_key.key,
+                environment_id=self._environment.id,
             ),
-            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._cpgw_api_key]),
+            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._environment]),
         )
 
         pulumi_outputs = {
@@ -274,6 +290,7 @@ class PineconeGCPCluster(pulumi.ComponentResource):
             "gcp_write_sa_id": self._gke.service_accounts.writer_sa.account_id,
             "gcp_read_sa_id": self._gke.service_accounts.reader_sa.account_id,
             "gcp_dns_sa_id": self._gke.service_accounts.dns_sa.account_id,
+            **workload_token_outputs(self._environment),
         }
 
         self._k8s_configmaps = K8sConfigMaps(
@@ -298,7 +315,9 @@ class PineconeGCPCluster(pulumi.ComponentResource):
             k8s_provider=self._gke.k8s_provider,
             cpgw_url=args.api_url,
             registry=GCP_REGISTRY.type,
-            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._k8s_secrets]),
+            opts=pulumi.ResourceOptions(
+                parent=self, depends_on=[self._k8s_secrets, self._environment]
+            ),
         )
 
         self._pinetools = Pinetools(
@@ -315,6 +334,7 @@ class PineconeGCPCluster(pulumi.ComponentResource):
             kubeconfig=self._gke.kubeconfig,
             pinetools_image=GCP_REGISTRY.pinetools_image(args.pinecone_version),
             cloud="gcp",
+            owner_org_id=self._environment.org_id,
             opts=pulumi.ResourceOptions(
                 parent=self,
                 depends_on=[
@@ -327,6 +347,7 @@ class PineconeGCPCluster(pulumi.ComponentResource):
                     self._gcr_refresher,
                     self._nlb,
                     self._pulumi_operator,
+                    self._environment,
                 ],
             ),
         )
@@ -344,8 +365,6 @@ class PineconeGCPCluster(pulumi.ComponentResource):
                 "environment_id": self._environment.id,
                 "environment_name": self._environment.env_name,
                 "subdomain": self._subdomain,
-                "cpgw_api_key": self._k8s_secrets.cpgw_api_key,
-                "cpgw_admin_api_key_id": self._cpgw_api_key.key_id,
                 "datadog_api_key_id": self._datadog_api_key.key_id,
                 "customer_tags": config.custom_tags,
                 "pulumi_backend_url": self._pulumi_operator.backend_url,

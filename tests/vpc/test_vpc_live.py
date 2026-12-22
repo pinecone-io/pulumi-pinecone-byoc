@@ -33,6 +33,7 @@ CIDR_ASSOCIATION = "aws:ec2/vpcIpv4CidrBlockAssociation:VpcIpv4CidrBlockAssociat
 ROUTE_TABLE = "aws:ec2/routeTable:RouteTable"
 
 CONTROL_PLANE_RESOURCES = (
+    "pc-environment-name",
     "pc-environment",
     "pc-cpgw-api-key",
     "pc-service-account",

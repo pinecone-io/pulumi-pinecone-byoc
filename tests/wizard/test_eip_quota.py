@@ -52,7 +52,7 @@ def walk(monkeypatch, headroom, vpc_id):
         asked.append("after_vpc")
         raise StopIteration
 
-    monkeypatch.setattr(wizard_, "_validated_api_key", step("api_key", "pcsk_fake"))
+    monkeypatch.setattr(wizard_, "_authorized", step("authorized", True))
     monkeypatch.setattr(wizard_, "_validate_aws_creds", step("creds", True))
     monkeypatch.setattr(wizard_, "_get_region", step("region", "us-east-1"))
     monkeypatch.setattr(wizard_, "_fetch_eip_headroom", step("eips", headroom))

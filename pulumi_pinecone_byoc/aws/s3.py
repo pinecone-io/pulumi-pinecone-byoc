@@ -38,7 +38,11 @@ class S3Buckets(pulumi.ComponentResource):
         self.config = config
         self._cell_name = pulumi.Output.from_input(cell_name)
         self._force_destroy = force_destroy
-        child_opts = pulumi.ResourceOptions(parent=self)
+        # what the component waits for its buckets wait for too, so a destroy that stops at
+        # a bucket has not yet deleted anything the component depends on
+        child_opts = pulumi.ResourceOptions(
+            parent=self, depends_on=opts.depends_on if opts is not None else None
+        )
 
         # bucket naming follows reference pattern: pc-{type}-{cell_name}
         self.data_bucket = self._create_bucket(

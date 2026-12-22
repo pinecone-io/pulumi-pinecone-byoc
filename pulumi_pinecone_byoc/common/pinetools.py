@@ -4,6 +4,17 @@ import pulumi
 import pulumi_kubernetes as k8s
 
 INSTALL_DEADLINE_SECONDS = 3600
+INSTALL_POD_ANNOTATIONS = {"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}
+
+API_TOKEN_DIR = "/var/run/secrets/pinecone/api"
+
+# The public API accepts the token of `tooling-sa`, not of this pod's own service account. The
+# install itself creates `tooling-sa`, so the token can't be a projected volume.
+WRITE_API_TOKEN = (
+    "kubectl create token tooling-sa --namespace tooling --audience pinecone-api --duration 1h"
+    f" > {API_TOKEN_DIR}/token"
+)
+INSTALL_SCRIPT = f"pinetools cluster install && {WRITE_API_TOKEN} && pinetools cluster check"
 
 WAIT_FOR_REGCRED_SCRIPT = """
 echo "Waiting for regcred secret in pc-control-plane namespace..."
@@ -107,7 +118,7 @@ class Pinetools(pulumi.ComponentResource):
             name="pinetools",
             image=pinetools_image,
             command=["/bin/sh", "-c"],
-            args=["pinetools cluster install && pinetools cluster check"],
+            args=[INSTALL_SCRIPT],
             env=[
                 k8s.core.v1.EnvVarArgs(
                     name="PINECONE_IMAGE_VERSION",
@@ -122,6 +133,9 @@ class Pinetools(pulumi.ComponentResource):
                 requests={"ephemeral-storage": "1Gi", "memory": "512Mi", "cpu": "100m"},
                 limits={"ephemeral-storage": "5Gi", "memory": "4Gi"},
             ),
+            volume_mounts=[
+                k8s.core.v1.VolumeMountArgs(name="pinecone-api-token", mount_path=API_TOKEN_DIR),
+            ],
         )
 
         wait_for_regcred_container = k8s.core.v1.ContainerArgs(
@@ -136,10 +150,18 @@ class Pinetools(pulumi.ComponentResource):
         ) -> k8s.core.v1.PodSpecArgs:
             return k8s.core.v1.PodSpecArgs(
                 service_account_name="pinetools",
-                restart_policy="OnFailure",
+                # a container restarted in place is killed mid-install once the Job gives up,
+                # which leaves a half-installed release behind and deletes the pod's logs
+                restart_policy="Never",
                 tolerations=tolerations,
                 containers=[pinetools_container],
                 init_containers=init_containers,
+                volumes=[
+                    k8s.core.v1.VolumeArgs(
+                        name="pinecone-api-token",
+                        empty_dir=k8s.core.v1.EmptyDirVolumeSourceArgs(medium="Memory"),
+                    ),
+                ],
             )
 
         def make_cronjob_spec() -> k8s.batch.v1.JobSpecArgs:
@@ -157,8 +179,9 @@ class Pinetools(pulumi.ComponentResource):
             return k8s.batch.v1.JobSpecArgs(
                 backoff_limit=1,
                 active_deadline_seconds=install_deadline_seconds,
-                ttl_seconds_after_finished=300,
+                ttl_seconds_after_finished=3600,
                 template=k8s.core.v1.PodTemplateSpecArgs(
+                    metadata=k8s.meta.v1.ObjectMetaArgs(annotations=INSTALL_POD_ANNOTATIONS),
                     spec=make_pod_spec(init_containers),
                 ),
             )

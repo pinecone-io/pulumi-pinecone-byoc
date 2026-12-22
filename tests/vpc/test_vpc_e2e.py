@@ -8,7 +8,7 @@ and it takes the better part of an hour.
 
 The VPC it deploys into is the one tests/vpc/program builds in module shape: by
 then it has subnets, per-AZ route tables and a NAT, which is what the module has
-to find in a customer's account. Deselected by default; needs PINECONE_API_KEY.
+to find in a customer's account. Deselected by default; needs an organization owner signed in with `pc login`.
 
     pytest -m e2e tests/vpc/test_vpc_e2e.py -s
 

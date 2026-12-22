@@ -108,7 +108,6 @@ def a_cell(subscription_id=OURS, opts=None):
         return PineconeAzureCluster(
             "pinecone-byoc",
             PineconeAzureClusterArgs(
-                pinecone_api_key="pcsk_fake",
                 pinecone_version="main-0000000",
                 subscription_id=subscription_id,
                 region="eastus2",

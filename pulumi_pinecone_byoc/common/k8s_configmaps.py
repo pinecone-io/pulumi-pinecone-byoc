@@ -9,7 +9,29 @@ import json
 import pulumi
 import pulumi_kubernetes as k8s
 
+from .providers import Environment
+
 DATA_PLANE_BACKEND = "fdb"
+
+
+def _together(values: dict[str, str | None]) -> dict[str, str | None]:
+    return values if all(values.values()) else dict.fromkeys(values)
+
+
+def workload_token_outputs(environment: Environment) -> dict[str, pulumi.Output[str | None]]:
+    """What lets the cell's auth service accept the cluster's own service-account tokens.
+    It refuses to start with only some of the three, so they are told together or not at
+    all. The issuer is the one the environment was created with, which is the `iss` of
+    the cluster's tokens."""
+    together = pulumi.Output.all(
+        workload_token_issuer=environment.issuer,
+        environment_id=environment.id,
+        organization_id=environment.org_id,
+    ).apply(_together)
+    return {
+        key: together.apply(lambda values, key=key: values[key])
+        for key in ("workload_token_issuer", "environment_id", "organization_id")
+    }
 
 
 class K8sConfigMaps(pulumi.ComponentResource):

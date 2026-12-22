@@ -8,7 +8,9 @@ from .api import (
     create_dns_delegation,
     create_environment,
     create_service_account,
+    suggest_environment_name,
 )
+from .cluster_token import mint_cluster_token
 from .cred_refresher import RegistryCredentialRefresher
 from .k8s_configmaps import K8sConfigMaps
 from .k8s_secrets import K8sSecrets
@@ -26,15 +28,21 @@ from .providers import (
     DnsDelegation,
     DnsDelegationProvider,
     Environment,
+    EnvironmentName,
+    EnvironmentNameProvider,
     EnvironmentProvider,
     ServiceAccount,
     ServiceAccountProvider,
+    SliProject,
+    SliProjectProvider,
 )
 from .registry import AWS_REGISTRY, AZURE_REGISTRY, GCP_REGISTRY, ContainerRegistry
 from .uninstaller import ClusterUninstaller
 
 __all__ = [
     "create_environment",
+    "suggest_environment_name",
+    "mint_cluster_token",
     "create_service_account",
     "create_api_key",
     "create_cpgw_api_key",
@@ -43,8 +51,12 @@ __all__ = [
     "create_datadog_api_key",
     "Environment",
     "EnvironmentProvider",
+    "EnvironmentName",
+    "EnvironmentNameProvider",
     "ServiceAccount",
     "ServiceAccountProvider",
+    "SliProject",
+    "SliProjectProvider",
     "ApiKey",
     "ApiKeyProvider",
     "CpgwApiKey",

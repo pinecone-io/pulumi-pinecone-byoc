@@ -717,7 +717,23 @@ class K8sAddons(pulumi.ComponentResource):
                                 "autoscaling:SuspendProcesses",
                             ],
                             "Resource": "*",
-                        }
+                        },
+                        {
+                            "Effect": "Allow",
+                            "Action": [
+                                "autoscaling:UpdateAutoScalingGroup",
+                                "autoscaling:SetInstanceProtection",
+                            ],
+                            "Resource": "*",
+                            "Condition": {
+                                "StringLike": {
+                                    "autoscaling:ResourceTag/eks:nodegroup-name": [
+                                        "np-exctr-shared-*",
+                                        "np-pp-slab-*",
+                                    ]
+                                }
+                            },
+                        },
                     ],
                 }
             ),

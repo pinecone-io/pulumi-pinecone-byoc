@@ -1,11 +1,43 @@
 import contextlib
 import json
+import os
 import time
 from dataclasses import dataclass
 
 import pulumi
 import requests
 from pydantic import BaseModel
+
+from .pinecone_cli import LOGIN_COMMAND, TARGET_COMMAND, access_token, signed_in_organization_id
+
+# The gateway contract: every path, header, audience and status the installer and the
+# cell depend on. Change the contract here and nowhere else.
+INFRA_PATH = "/internal/cpgw/infra"
+BOOTSTRAP_PATH = f"{INFRA_PATH}/bootstrap"
+ENVIRONMENT_NAMES_ROUTE = "environment-names"
+ENVIRONMENTS_ROUTE = "environments"
+DNS_DELEGATION_ROUTE = "dns-delegation"
+DATADOG_CREDENTIALS_ROUTE = "datadog-credentials"
+AMP_ACCESS_ROUTE = "amp-access"
+SLI_PROJECT_ROUTE = "sli-project"
+REGISTRY_TOKEN_ROUTE = "cr-token"
+
+TAILNET_URL_VARIABLE = "PINECONE_TAILNET_URL"
+
+API_KEY_HEADER = "Api-Key"
+OWNER_TOKEN_HEADER = "Authorization"
+OWNER_TOKEN_SCHEME = "Bearer"
+WORKLOAD_TOKEN_HEADER = "x-pinecone-workload-token"
+
+WORKLOAD_TOKEN_AUDIENCE = "cpgw"
+ISSUER_PROOF_AUDIENCE = "cpgw-issuer-registration"
+
+NAME_TAKEN_OR_ISSUER_BOUND = 409
+# a 403 is not this: it names a missing owner role, a plan or a closed route, in its own words
+SIGN_IN_REFUSED = 401
+
+# the gateway refuses a cluster token minted to live longer than this
+MAX_WORKLOAD_TOKEN_SECONDS = 2 * 60 * 60
 
 
 class PineconeApiError(Exception):
@@ -21,7 +53,24 @@ class PineconeApiError(Exception):
 
 
 class PineconeApiInternalError(Exception):
-    pass
+    def __init__(self, msg: str, code: int | None = None):
+        super().__init__(msg)
+        self.code = code
+
+
+class CreatedEnvironmentRefused(PineconeApiError):
+    """The control plane created an environment this cell cannot use. It holds the
+    cluster's issuer until it is deleted."""
+
+    def __init__(self, environment_id: str, msg: str):
+        super().__init__(500, msg)
+        self.environment_id = environment_id
+
+
+class SuggestedEnvironmentName(BaseModel):
+    name: str
+    org_id: str
+    org_name: str
 
 
 class CreateEnvironmentResponse(BaseModel):
@@ -89,19 +138,65 @@ def management_plane_headers(jwt: str) -> dict:
 
 
 def cpgw_infra_url(api_url: str) -> str:
-    return f"{api_url}/internal/cpgw/infra"
+    return f"{api_url}{INFRA_PATH}"
 
 
 def cpgw_bootstrap_url(api_url: str) -> str:
-    # bootstrap routes use pinecone api key auth (not cpgw api key)
-    return f"{api_url}/internal/cpgw/infra/bootstrap"
+    return f"{api_url}{BOOTSTRAP_PATH}"
 
 
 def cpgw_headers(pulumi_sa_secret) -> dict:
     return {
-        "Api-Key": pulumi_sa_secret,
+        API_KEY_HEADER: pulumi_sa_secret,
         "Content-Type": "application/json",
     }
+
+
+def tailnet_url() -> str | None:
+    """Where a machine on Pinecone's tailnet sets environments up. The tailnet says which
+    organization it acts for, so nothing it sends is a credential."""
+    return os.environ.get(TAILNET_URL_VARIABLE) or None
+
+
+def owner_headers() -> dict:
+    """Who may create, set up or delete an environment: the org owner signed in to the
+    Pinecone CLI, or a machine the tailnet vouches for. The CLI is asked on every call, so
+    its 30-minute token is never held across an hour of cluster creation."""
+    headers = {"Content-Type": "application/json"}
+    if not tailnet_url():
+        headers[OWNER_TOKEN_HEADER] = f"{OWNER_TOKEN_SCHEME} {access_token()}"
+    return headers
+
+
+def _owner_request(method: str, api_url: str, path: str, body: dict | None = None, **kwargs):
+    url = f"{tailnet_url() or api_url}{path}"
+    try:
+        return request(method, url, headers=owner_headers(), body=body, **kwargs)
+    except PineconeApiError as e:
+        if e.code == SIGN_IN_REFUSED and not tailnet_url():
+            raise PineconeApiError(
+                e.code,
+                f"{e.msg}. The Pinecone CLI's login was refused. Run '{LOGIN_COMMAND}' "
+                f"again as an owner of the organization, select it with '{TARGET_COMMAND}', "
+                f"and retry.",
+            ) from e
+        raise
+
+
+def require_owner_of(org_id: str) -> None:
+    """Fails unless the Pinecone CLI is signed in, and to `org_id` when it says to which.
+    A machine on the tailnet has no CLI, and acts for one organization that never changes."""
+    if tailnet_url():
+        return
+    access_token()
+    signed_in_to = signed_in_organization_id()
+    if signed_in_to and signed_in_to != org_id:
+        raise PineconeApiError(
+            403,
+            f"this environment belongs to organization {org_id}, and the Pinecone CLI is "
+            f"signed in to organization {signed_in_to}. Select the environment's "
+            f"organization with '{TARGET_COMMAND}' and run again.",
+        )
 
 
 def request(
@@ -133,7 +228,7 @@ def request(
 
         # retry on 5xx errors
         if 500 <= response.status_code < 600:
-            last_error = PineconeApiInternalError(error_msg)
+            last_error = PineconeApiInternalError(error_msg, response.status_code)
             if attempt < max_retries:
                 delay = base_delay * (2**attempt)
                 pulumi.log.warn(f"request failed ({error_msg}), retrying in {delay}s...")
@@ -147,47 +242,103 @@ def request(
         raise last_error
 
 
+def suggest_environment_name(
+    cloud: str,
+    region: str,
+    global_env: str,
+    api_url: str,
+) -> SuggestedEnvironmentName:
+    resp = _owner_request(
+        "POST",
+        api_url,
+        f"{BOOTSTRAP_PATH}/{ENVIRONMENT_NAMES_ROUTE}",
+        {"cloud": cloud, "region": region, "global_env": global_env},
+    )
+
+    try:
+        return SuggestedEnvironmentName.model_validate(resp)
+    except Exception as e:
+        raise PineconeApiError(500, f"invalid response: {e}") from e
+
+
 def create_environment(
     cloud: str,
     region: str,
     global_env: str,
     api_url: str,
-    secret: str,
+    name: str,
+    issuer: str,
+    proof: str,
     is_public_endpoint_enabled: bool = True,
     domain: str | None = None,
+    expected_org_id: str | None = None,
 ) -> CreateEnvironmentResponse:
     body = {
         "cloud": cloud,
         "region": region,
         "global_env": global_env,
         "is_public_endpoint_enabled": is_public_endpoint_enabled,
+        "name": name,
+        "issuer": issuer,
+        "proof": proof,
     }
     if domain is not None:
         body["domain"] = domain
-    resp = request(
-        "POST",
-        f"{cpgw_bootstrap_url(api_url)}/environments",
-        headers=cpgw_headers(secret),
-        body=body,
-    )
+    try:
+        # never sent twice from here: the proof would expire in the wait
+        resp = _owner_request(
+            "POST",
+            api_url,
+            f"{BOOTSTRAP_PATH}/{ENVIRONMENTS_ROUTE}",
+            body,
+            max_retries=0,
+        )
+    except PineconeApiError as e:
+        if e.code == NAME_TAKEN_OR_ISSUER_BOUND:
+            raise PineconeApiError(
+                e.code,
+                f"{e.msg}. Either the name {name} was taken since it was suggested, or "
+                f"this cluster already belongs to an environment that an earlier run "
+                f"created without recording it. Ask Pinecone support to remove that "
+                f"environment, or destroy this stack and install again for a new name.",
+            ) from e
+        raise
 
     try:
         environment = CreateEnvironmentResponse.model_validate(resp)
     except Exception as e:
         raise PineconeApiError(500, f"invalid response: {e}") from e
 
+    if expected_org_id is not None and environment.org_id != expected_org_id:
+        raise CreatedEnvironmentRefused(
+            environment.id,
+            f"the name {name} was suggested for organization {expected_org_id}, and the "
+            f"environment was created in organization {environment.org_name} "
+            f"({environment.org_id}): the credential in use changed since this stack was "
+            f"first run. Everything this cell owns is named after the first organization. "
+            f"Sign in to it again ('{LOGIN_COMMAND}', then '{TARGET_COMMAND}') and run "
+            f"again, or destroy this stack and install again",
+        )
+
+    if environment.name != name:
+        raise CreatedEnvironmentRefused(
+            environment.id,
+            f"control plane created environment {environment.name!r}, expected {name!r}: "
+            f"everything this cell owns is already named after {name!r}",
+        )
+
     if domain is not None:
         if not isinstance(resp, dict) or "domain" not in resp:
-            raise PineconeApiError(
-                500,
+            raise CreatedEnvironmentRefused(
+                environment.id,
                 f"this control plane does not record a domain, so it would advertise hosts "
                 f"under pinecone.io while the cell answers on {domain}. Every client asking "
                 f"it where an index lives would be sent to a name nothing serves. Point "
-                f"api-url at a control plane that records one.",
+                f"api-url at a control plane that records one",
             )
         elif environment.domain != domain:
-            raise PineconeApiError(
-                500,
+            raise CreatedEnvironmentRefused(
+                environment.id,
                 f"control plane recorded domain {environment.domain!r}, expected {domain!r}",
             )
 
@@ -197,13 +348,23 @@ def create_environment(
 def delete_environment(
     env_id: str,
     api_url: str,
-    secret: str,
+    org_id: str | None = None,
 ):
-    request(
-        "DELETE",
-        f"{cpgw_bootstrap_url(api_url)}/environments/{env_id}",
-        headers=cpgw_headers(secret),
-    )
+    """Deleted as its owner: the gateway takes no cluster token here. `org_id` is the
+    organization the environment belongs to, when the caller knows it."""
+    if org_id:
+        # the gateway answers success for an environment the login's organization does
+        # not hold, and deletes nothing
+        require_owner_of(org_id)
+    try:
+        _owner_request(
+            "DELETE",
+            api_url,
+            f"{BOOTSTRAP_PATH}/{ENVIRONMENTS_ROUTE}/{env_id}",
+        )
+    except PineconeApiError as e:
+        if e.code != 404:
+            raise
 
 
 def create_service_account(
@@ -331,11 +492,42 @@ def delete_cpgw_api_key(
     api_url: str,
     pinecone_api_key: str,
 ):
-    request(
-        "DELETE",
-        f"{cpgw_bootstrap_url(api_url)}/cpgw-api-keys/{key_id}",
-        headers=cpgw_headers(pinecone_api_key),
+    try:
+        request(
+            "DELETE",
+            f"{cpgw_bootstrap_url(api_url)}/cpgw-api-keys/{key_id}",
+            headers=cpgw_headers(pinecone_api_key),
+        )
+    except PineconeApiError as e:
+        if e.code != 404:
+            raise
+
+
+def _setup_request(
+    route: str,
+    api_url: str,
+    environment_id: str,
+    body: dict | None = None,
+):
+    return _owner_request(
+        "POST",
+        api_url,
+        f"{INFRA_PATH}/{ENVIRONMENTS_ROUTE}/{environment_id}/{route}",
+        body,
     )
+
+
+class EnsuredSliProject(BaseModel):
+    project_id: str
+
+
+def ensure_sli_project(api_url: str, environment_id: str) -> EnsuredSliProject:
+    """Repeatable: an environment that has its SLI project answers with it."""
+    resp = _setup_request(SLI_PROJECT_ROUTE, api_url, environment_id)
+    try:
+        return EnsuredSliProject.model_validate(resp)
+    except Exception as e:
+        raise PineconeApiError(500, f"invalid response: {e}") from e
 
 
 class CreateDnsDelegationResponse(BaseModel):
@@ -353,18 +545,13 @@ def create_dns_delegation(
     subdomain: str,
     nameservers: list[str],
     api_url: str,
-    cpgw_api_key: str,
+    environment_id: str,
 ) -> CreateDnsDelegationResponse:
     body = {
         "subdomain": subdomain,
         "nameservers": nameservers,
     }
-    resp = request(
-        "POST",
-        f"{cpgw_infra_url(api_url)}/dns-delegation",
-        headers=cpgw_headers(cpgw_api_key),
-        body=body,
-    )
+    resp = _setup_request(DNS_DELEGATION_ROUTE, api_url, environment_id, body)
 
     try:
         result = CreateDnsDelegationResponse.model_validate(resp)
@@ -378,18 +565,13 @@ def delete_dns_delegation(
     subdomain: str,
     nameservers: list[str],
     api_url: str,
-    cpgw_api_key: str,
+    environment_id: str,
 ) -> DeleteDnsDelegationResponse:
     body = {
         "subdomain": subdomain,
         "nameservers": nameservers,
     }
-    resp = request(
-        "POST",
-        f"{cpgw_infra_url(api_url)}/dns-delegation/delete",
-        headers=cpgw_headers(cpgw_api_key),
-        body=body,
-    )
+    resp = _setup_request(f"{DNS_DELEGATION_ROUTE}/delete", api_url, environment_id, body)
 
     try:
         result = DeleteDnsDelegationResponse.model_validate(resp)
@@ -412,17 +594,12 @@ class DeleteAmpAccessResponse(BaseModel):
 def create_amp_access(
     workload_role_arn: str,
     api_url: str,
-    cpgw_api_key: str,
+    environment_id: str,
 ) -> CreateAmpAccessResponse:
     body = {
         "workload_role_arn": workload_role_arn,
     }
-    resp = request(
-        "POST",
-        f"{cpgw_infra_url(api_url)}/amp-access",
-        headers=cpgw_headers(cpgw_api_key),
-        body=body,
-    )
+    resp = _setup_request(AMP_ACCESS_ROUTE, api_url, environment_id, body)
 
     try:
         return CreateAmpAccessResponse.model_validate(resp)
@@ -432,13 +609,9 @@ def create_amp_access(
 
 def delete_amp_access(
     api_url: str,
-    cpgw_api_key: str,
+    environment_id: str,
 ) -> DeleteAmpAccessResponse:
-    resp = request(
-        "POST",
-        f"{cpgw_infra_url(api_url)}/amp-access/delete",
-        headers=cpgw_headers(cpgw_api_key),
-    )
+    resp = _setup_request(f"{AMP_ACCESS_ROUTE}/delete", api_url, environment_id)
 
     try:
         return DeleteAmpAccessResponse.model_validate(resp)
@@ -457,14 +630,9 @@ class DeleteDatadogApiKeyResponse(BaseModel):
 
 def create_datadog_api_key(
     api_url: str,
-    cpgw_api_key: str,
+    environment_id: str,
 ) -> CreateDatadogApiKeyResponse:
-    # no body needed - org/env derived from cpgw api key auth context
-    resp = request(
-        "POST",
-        f"{cpgw_infra_url(api_url)}/datadog-credentials",
-        headers=cpgw_headers(cpgw_api_key),
-    )
+    resp = _setup_request(DATADOG_CREDENTIALS_ROUTE, api_url, environment_id)
 
     try:
         result = CreateDatadogApiKeyResponse.model_validate(resp)
@@ -477,17 +645,12 @@ def create_datadog_api_key(
 def delete_datadog_api_key(
     key_id: str,
     api_url: str,
-    cpgw_api_key: str,
+    environment_id: str,
 ) -> DeleteDatadogApiKeyResponse:
     body = {
         "key_id": key_id,
     }
-    resp = request(
-        "POST",
-        f"{cpgw_infra_url(api_url)}/datadog-credentials/delete",
-        headers=cpgw_headers(cpgw_api_key),
-        body=body,
-    )
+    resp = _setup_request(f"{DATADOG_CREDENTIALS_ROUTE}/delete", api_url, environment_id, body)
 
     try:
         result = DeleteDatadogApiKeyResponse.model_validate(resp)

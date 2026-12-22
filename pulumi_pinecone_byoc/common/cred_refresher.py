@@ -1,7 +1,23 @@
-"""Registry credential refresher cronjob. Supports ECR, GCR, and ACR."""
+"""Registry credential refresher cronjob. Supports ECR, GCR, and ACR.
+
+The charts carry a refresher of their own, but pulling the image that installs them needs regcred
+first, and so does the uninstall that runs after they are gone.
+"""
 
 import pulumi
 import pulumi_kubernetes as k8s
+
+from .api import (
+    INFRA_PATH,
+    REGISTRY_TOKEN_ROUTE,
+    WORKLOAD_TOKEN_AUDIENCE,
+    WORKLOAD_TOKEN_HEADER,
+)
+
+# the kubelet replaces the file before the token expires; each run reads it afresh
+CLUSTER_TOKEN_DIR = "/var/run/secrets/pinecone/cpgw"
+CLUSTER_TOKEN_FILE = "token"
+CLUSTER_TOKEN_SECONDS = 3600
 
 EXTRA_NAMESPACES = "prometheus metering tooling gloo-system kube-system foundationdb"
 
@@ -34,8 +50,8 @@ echo "Time: $(date -Iseconds)"
 # 1. Get token from cpgw
 echo "Fetching {registry} token from cpgw..."
 RESPONSE=$(wget -qO- --header="Content-Type: application/json" \
-  --header="api-key: ${{CPGW_API_KEY}}" \
-  "${{CPGW_URL}}/internal/cpgw/infra/cr-token?registry={registry}")
+  --header="{WORKLOAD_TOKEN_HEADER}: $(cat {CLUSTER_TOKEN_DIR}/{CLUSTER_TOKEN_FILE})" \
+  "${{CPGW_URL}}{INFRA_PATH}/{REGISTRY_TOKEN_ROUTE}?registry={registry}")
 
 # parse json without jq - extract values between quotes after key
 extract_json() {{
@@ -135,7 +151,14 @@ class RegistryCredentialRefresher(pulumi.ComponentResource):
                 k8s.rbac.v1.PolicyRuleArgs(
                     api_groups=[""],
                     resources=["secrets"],
-                    verbs=["create", "delete", "patch", "update", "get"],
+                    resource_names=["regcred"],
+                    verbs=["get", "update", "patch"],
+                ),
+                # a create can't be limited by name
+                k8s.rbac.v1.PolicyRuleArgs(
+                    api_groups=[""],
+                    resources=["secrets"],
+                    verbs=["create"],
                 ),
                 k8s.rbac.v1.PolicyRuleArgs(
                     api_groups=[""],
@@ -222,15 +245,6 @@ class RegistryCredentialRefresher(pulumi.ComponentResource):
                                         image="alpine/k8s:1.31.3",
                                         env=[
                                             k8s.core.v1.EnvVarArgs(
-                                                name="CPGW_API_KEY",
-                                                value_from=k8s.core.v1.EnvVarSourceArgs(
-                                                    secret_key_ref=k8s.core.v1.SecretKeySelectorArgs(
-                                                        name="cpgw-credentials",
-                                                        key="api-key",
-                                                    ),
-                                                ),
-                                            ),
-                                            k8s.core.v1.EnvVarArgs(
                                                 name="CPGW_URL",
                                                 value_from=k8s.core.v1.EnvVarSourceArgs(
                                                     config_map_key_ref=k8s.core.v1.ConfigMapKeySelectorArgs(
@@ -246,6 +260,29 @@ class RegistryCredentialRefresher(pulumi.ComponentResource):
                                         ],
                                         command=["/bin/bash", "-c"],
                                         args=[_build_refresher_script(registry)],
+                                        volume_mounts=[
+                                            k8s.core.v1.VolumeMountArgs(
+                                                name="cpgw-token",
+                                                mount_path=CLUSTER_TOKEN_DIR,
+                                                read_only=True,
+                                            ),
+                                        ],
+                                    ),
+                                ],
+                                volumes=[
+                                    k8s.core.v1.VolumeArgs(
+                                        name="cpgw-token",
+                                        projected=k8s.core.v1.ProjectedVolumeSourceArgs(
+                                            sources=[
+                                                k8s.core.v1.VolumeProjectionArgs(
+                                                    service_account_token=k8s.core.v1.ServiceAccountTokenProjectionArgs(
+                                                        audience=WORKLOAD_TOKEN_AUDIENCE,
+                                                        expiration_seconds=CLUSTER_TOKEN_SECONDS,
+                                                        path=CLUSTER_TOKEN_FILE,
+                                                    ),
+                                                ),
+                                            ],
+                                        ),
                                     ),
                                 ],
                             ),
