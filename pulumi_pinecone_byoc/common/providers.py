@@ -21,6 +21,9 @@ from pulumi.dynamic import (
 )
 
 from .api import (
+    ISSUER_PROOF_AUDIENCE,
+    CreatedEnvironmentRefused,
+    PineconeApiError,
     PineconeApiInternalError,
     create_amp_access,
     create_api_key,
@@ -36,23 +39,140 @@ from .api import (
     delete_dns_delegation,
     delete_environment,
     delete_service_account,
+    ensure_sli_project,
+    owner_headers,
+    suggest_environment_name,
+    tailnet_url,
 )
+from .cluster_token import mint_cluster_token
 from .dns_delegation import DelegationCheck
+from .pinecone_cli import LOGIN_COMMAND
+
+
+def _as_the_owner(props: dict[str, Any]) -> dict[str, Any]:
+    """What a setup call is about."""
+    return {"api_url": props["api_url"], "environment_id": props["environment_id"]}
+
+
+def _what_delete_needs_changed(olds: dict[str, Any], news: dict[str, Any]) -> bool:
+    return any(olds.get(prop) != news.get(prop) for prop in ("api_url", "environment_id"))
+
+
+def _made_by_an_earlier_installer(props: dict[str, Any], what: str) -> bool:
+    """State from before environments were set up by their owner names no environment id, so
+    no call can be made for it."""
+    if props.get("environment_id"):
+        return False
+    pulumi.log.warn(
+        f"This stack's state does not say which environment the {what} is for, so it is left "
+        f"in place. Ask Pinecone support to remove it."
+    )
+    return True
+
+
+# =============================================================================
+# EnvironmentName Resource
+# =============================================================================
+
+
+class EnvironmentNameArgs:
+    def __init__(
+        self,
+        cloud: pulumi.Input[str],
+        region: pulumi.Input[str],
+        global_env: pulumi.Input[str],
+        api_url: pulumi.Input[str],
+    ):
+        self.cloud = cloud
+        self.region = region
+        self.global_env = global_env
+        self.api_url = api_url
+
+
+class EnvironmentNameProvider(ResourceProvider):
+    """Holds the name the control plane suggested for this cell. Everything the cell owns
+    is named after it, so it is asked for once and never again."""
+
+    def create(self, props: dict[str, Any]) -> CreateResult:
+        suggested = asyncio.run(
+            asyncio.to_thread(
+                suggest_environment_name,
+                cloud=props["cloud"],
+                region=props["region"],
+                global_env=props["global_env"],
+                api_url=props["api_url"],
+            )
+        )
+        return CreateResult(
+            suggested.name,
+            {
+                "cloud": props["cloud"],
+                "region": props["region"],
+                "global_env": props["global_env"],
+                "api_url": props["api_url"],
+                "env_name": suggested.name,
+                "org_id": suggested.org_id,
+                "org_name": suggested.org_name,
+            },
+        )
+
+    def diff(self, _id: str, _olds: dict[str, Any], _news: dict[str, Any]) -> DiffResult:
+        # the name spells the place it was suggested for, and the network, cluster, buckets
+        # and roles are named after it: it is neither reused for another place nor replaced
+        for prop in ("cloud", "region", "global_env"):
+            old, new = str(_olds.get(prop, "")), str(_news.get(prop, ""))
+            if prop == "cloud":
+                old, new = old.lower(), new.lower()
+            if old != new:
+                raise Exception(
+                    f"this stack's environment name {_id} was suggested for {prop} {old}, "
+                    f"and the stack now asks for {prop} {new}. A cell cannot move: set "
+                    f"{prop} back to {old}, or destroy this stack and install again."
+                )
+        return DiffResult(changes=False)
+
+    def delete(self, _id: str, _props: dict[str, Any]) -> None:
+        # a suggestion reserved nothing
+        return None
+
+
+class EnvironmentName(Resource):
+    env_name: Output[str]
+    org_id: Output[str]
+    org_name: Output[str]
+
+    def __init__(
+        self,
+        name: str,
+        args: EnvironmentNameArgs,
+        opts: pulumi.ResourceOptions | None = None,
+    ):
+        super().__init__(
+            EnvironmentNameProvider(),
+            name,
+            {
+                "env_name": None,
+                "org_id": None,
+                "org_name": None,
+                "cloud": args.cloud,
+                "region": args.region,
+                "global_env": args.global_env,
+                "api_url": args.api_url,
+            },
+            opts,
+        )
+
 
 # =============================================================================
 # Environment Resource
 # =============================================================================
 
+ENVIRONMENT_ATTEMPTS = 8
+ENVIRONMENT_MAX_DELAY_SECONDS = 30
+
 
 class EnvironmentArgs:
     """Arguments for creating a Pinecone Environment."""
-
-    cloud: pulumi.Input[str]
-    region: pulumi.Input[str]
-    global_env: pulumi.Input[str]
-    api_url: pulumi.Input[str]
-    secret: pulumi.Input[str]
-    is_public_endpoint_enabled: pulumi.Input[bool]
 
     def __init__(
         self,
@@ -60,44 +180,88 @@ class EnvironmentArgs:
         region: pulumi.Input[str],
         global_env: pulumi.Input[str],
         api_url: pulumi.Input[str],
-        secret: pulumi.Input[str],
+        name: pulumi.Input[str],
+        issuer: pulumi.Input[str],
+        kubeconfig: pulumi.Input[str],
         is_public_endpoint_enabled: pulumi.Input[bool] = True,
         domain: pulumi.Input[str] | None = None,
+        expected_org_id: pulumi.Input[str] | None = None,
     ):
         self.cloud = cloud
         self.region = region
         self.global_env = global_env
         self.api_url = api_url
-        self.secret = secret
+        self.name = name
+        self.issuer = issuer
+        self.kubeconfig = kubeconfig
         self.is_public_endpoint_enabled = is_public_endpoint_enabled
         self.domain = domain
+        self.expected_org_id = expected_org_id
+
+
+def _prove_and_create_environment(props: dict[str, Any]):
+    try:
+        return create_environment(
+            cloud=props["cloud"],
+            region=props["region"],
+            global_env=props["global_env"],
+            api_url=props["api_url"],
+            name=props["name"],
+            issuer=props["issuer"],
+            proof=mint_cluster_token(props["kubeconfig"], ISSUER_PROOF_AUDIENCE),
+            is_public_endpoint_enabled=props.get("is_public_endpoint_enabled", True),
+            domain=props.get("domain"),
+            expected_org_id=props.get("expected_org_id"),
+        )
+    except CreatedEnvironmentRefused as refused:
+        # it is in no state and holds the cluster's issuer: left behind, every later run
+        # would be refused for an issuer that is already bound. the credential that
+        # created it deletes it
+        try:
+            delete_environment(
+                env_id=refused.environment_id,
+                api_url=props["api_url"],
+            )
+        except Exception as e:
+            raise PineconeApiError(
+                refused.code,
+                f"{refused.msg}. The environment that was created "
+                f"({refused.environment_id}) could not be removed ({type(e).__name__}), "
+                f"and this cluster cannot be given another until it is: ask Pinecone "
+                f"support to remove it",
+            ) from refused
+        raise PineconeApiError(
+            refused.code, f"{refused.msg}. The environment that was created has been removed."
+        ) from refused
 
 
 class EnvironmentProvider(ResourceProvider):
-    """Provider for managing Pinecone environments."""
+    """Creates the environment together with its cluster's OIDC issuer, which the control
+    plane never changes afterwards. The proof is minted here and is never in state."""
 
     def create(self, props: dict[str, Any]) -> CreateResult:
-        cloud, region, global_env, api_url, secret = (
-            props["cloud"],
-            props["region"],
-            props["global_env"],
-            props["api_url"],
-            props["secret"],
-        )
-        is_public_endpoint_enabled = props.get("is_public_endpoint_enabled", True)
-        domain = props.get("domain")
-        environment = asyncio.run(
-            asyncio.to_thread(
-                create_environment,
-                cloud=cloud,
-                region=region,
-                global_env=global_env,
-                api_url=api_url,
-                secret=secret,
-                is_public_endpoint_enabled=is_public_endpoint_enabled,
-                domain=domain,
+        if not props.get("issuer"):
+            raise Exception(
+                "the cluster reports no OIDC issuer URL, so no environment can be created "
+                "for it. Enable the cluster's OIDC issuer and run pulumi up again."
             )
-        )
+
+        for attempt in range(ENVIRONMENT_ATTEMPTS):
+            try:
+                # a proof per attempt: one minted for the first would expire in the wait
+                environment = asyncio.run(asyncio.to_thread(_prove_and_create_environment, props))
+                break
+            except PineconeApiInternalError as e:
+                # a create that took effect and lost its answer is answered again with the
+                # environment it made, so any 5xx can be sent again
+                if attempt == ENVIRONMENT_ATTEMPTS - 1:
+                    raise
+                delay = min(5 * 2**attempt, ENVIRONMENT_MAX_DELAY_SECONDS)
+                pulumi.log.info(
+                    f"The control plane did not create environment {props['name']} yet ({e}), "
+                    f"retrying in {delay}s..."
+                )
+                time.sleep(delay)
 
         return CreateResult(
             environment.id,
@@ -110,8 +274,22 @@ class EnvironmentProvider(ResourceProvider):
         )
 
     def diff(self, _id: str, _olds: dict[str, Any], _news: dict[str, Any]) -> DiffResult:
+        # an environment this installer made always has its issuer. any other would be given a
+        # new name here, which replaces it and everything named after it
+        if not _olds.get("issuer"):
+            raise Exception(
+                f"environment {_olds.get('env_name') or _id} was installed by an earlier version "
+                f"of pulumi-pinecone-byoc, and this version would delete it and create another. "
+                f"Go back to the version it was installed with."
+            )
+
+        # a replacement deletes the environment and creates it again, both as its owner.
+        # owner_headers raises without the owner's login, so a replacement that could not
+        # start stops here, before the delete
+
         # force replace if env_name is missing (state corruption)
         if not _olds.get("env_name"):
+            owner_headers()
             return DiffResult(changes=True, replaces=["env_name"], delete_before_replace=True)
 
         # cloud is case-insensitive, don't replace on case change
@@ -120,28 +298,32 @@ class EnvironmentProvider(ResourceProvider):
         replaces = []
         if old_cloud != new_cloud:
             replaces.append("cloud")
-        if _olds.get("region") != _news.get("region"):
-            replaces.append("region")
-        if _olds.get("global_env") != _news.get("global_env"):
-            replaces.append("global_env")
+        for prop in ("region", "global_env", "name", "domain"):
+            if _olds.get(prop) != _news.get(prop):
+                replaces.append(prop)
         if _olds.get("is_public_endpoint_enabled", True) != _news.get(
             "is_public_endpoint_enabled", True
         ):
             replaces.append("is_public_endpoint_enabled")
-        if _olds.get("domain") != _news.get("domain"):
-            replaces.append("domain")
+        # the issuer is set once, so a new one is not a change this can make. what delete
+        # will need is kept current without asking the control plane anything
+        kept_current = any(
+            _olds.get(prop) != _news.get(prop) for prop in ("cloud", "api_url", "kubeconfig")
+        )
+        if replaces:
+            owner_headers()
         return DiffResult(
-            changes=len(replaces) > 0 or _olds.get("cloud") != _news.get("cloud"),
+            changes=len(replaces) > 0 or kept_current,
             replaces=replaces,
-            stables=["env_name", "org_id", "org_name"],
+            stables=["env_name", "org_id", "org_name", "issuer"],
             delete_before_replace=True,
         )
 
     def update(self, _id: str, _olds: dict[str, Any], _news: dict[str, Any]) -> UpdateResult:
-        # env_name, org_id, org_name are stable, carry them forward
         return UpdateResult(
             {
                 **_news,
+                "issuer": _olds.get("issuer"),
                 "env_name": _olds.get("env_name"),
                 "org_id": _olds.get("org_id"),
                 "org_name": _olds.get("org_name"),
@@ -149,15 +331,22 @@ class EnvironmentProvider(ResourceProvider):
         )
 
     def delete(self, _id: str, _props: dict[str, Any]) -> None:
+        """As the environment's owner, which the gateway asks for: whoever is signed in to
+        the Pinecone CLI when the destroy runs."""
         # skip delete if we don't have the required props (state corruption)
-        if not all([_props.get("api_url"), _props.get("secret")]):
+        if not _props.get("api_url"):
             return
+        if not tailnet_url():
+            pulumi.log.info(
+                f"Deleting environment {_props.get('env_name') or _id} as the organization "
+                f"owner signed in to the Pinecone CLI ('{LOGIN_COMMAND}')."
+            )
         asyncio.run(
             asyncio.to_thread(
                 delete_environment,
                 env_id=_id,
                 api_url=_props["api_url"],
-                secret=_props["secret"],
+                org_id=_props.get("org_id"),
             )
         )
 
@@ -173,6 +362,7 @@ class Environment(Resource):
     env_name: Output[str]
     org_id: Output[str]
     org_name: Output[str]
+    issuer: Output[str]
 
     def __init__(
         self,
@@ -189,15 +379,20 @@ class Environment(Resource):
             "region": args.region,
             "global_env": args.global_env,
             "api_url": args.api_url,
-            "secret": args.secret,
+            "name": args.name,
+            "issuer": args.issuer,
+            "kubeconfig": pulumi.Output.secret(args.kubeconfig),
             "is_public_endpoint_enabled": args.is_public_endpoint_enabled,
             "domain": args.domain,
+            "expected_org_id": args.expected_org_id,
         }
         super().__init__(
             EnvironmentProvider(),
             name,
             full_args,
-            opts,
+            pulumi.ResourceOptions.merge(
+                opts, pulumi.ResourceOptions(additional_secret_outputs=["kubeconfig"])
+            ),
         )
 
 
@@ -498,31 +693,27 @@ class DnsDelegationArgs:
     subdomain: pulumi.Input[str]
     nameservers: pulumi.Input[Sequence[str]]
     api_url: pulumi.Input[str]
-    cpgw_api_key: pulumi.Input[str]
+    environment_id: pulumi.Input[str]
 
     def __init__(
         self,
         subdomain: pulumi.Input[str],
         nameservers: pulumi.Input[Sequence[str]],
         api_url: pulumi.Input[str],
-        cpgw_api_key: pulumi.Input[str],
+        environment_id: pulumi.Input[str],
     ):
         self.subdomain = subdomain
         self.nameservers = nameservers
         self.api_url = api_url
-        self.cpgw_api_key = cpgw_api_key
+        self.environment_id = environment_id
 
 
 class DnsDelegationProvider(ResourceProvider):
     def create(self, props: dict[str, Any]) -> CreateResult:
-        result = asyncio.run(
-            asyncio.to_thread(
-                create_dns_delegation,
-                subdomain=props["subdomain"],
-                nameservers=props["nameservers"],
-                api_url=props["api_url"],
-                cpgw_api_key=props["cpgw_api_key"],
-            )
+        result = create_dns_delegation(
+            subdomain=props["subdomain"],
+            nameservers=props["nameservers"],
+            **_as_the_owner(props),
         )
 
         return CreateResult(
@@ -535,41 +726,36 @@ class DnsDelegationProvider(ResourceProvider):
         replaces = []
         if _olds.get("subdomain") != _news.get("subdomain"):
             replaces.append("subdomain")
-        changes = len(replaces) > 0 or _olds.get("nameservers") != _news.get("nameservers")
+        changes = (
+            len(replaces) > 0
+            or _olds.get("nameservers") != _news.get("nameservers")
+            or _what_delete_needs_changed(_olds, _news)
+        )
         return DiffResult(changes=changes, replaces=replaces, delete_before_replace=True)
 
     def update(self, _id: str, _olds: dict[str, Any], _news: dict[str, Any]) -> UpdateResult:
-        # re-create delegation with new nameservers
-        result = asyncio.run(
-            asyncio.to_thread(
-                create_dns_delegation,
-                subdomain=_news["subdomain"],
-                nameservers=_news["nameservers"],
-                api_url=_news["api_url"],
-                cpgw_api_key=_news["cpgw_api_key"],
+        if _olds.get("nameservers") == _news.get("nameservers"):
+            return UpdateResult(
+                {**_news, "fqdn": _olds.get("fqdn"), "change_id": _olds.get("change_id")}
             )
+        # re-create delegation with new nameservers
+        result = create_dns_delegation(
+            subdomain=_news["subdomain"],
+            nameservers=_news["nameservers"],
+            **_as_the_owner(_news),
         )
         return UpdateResult({**_news, "fqdn": result.fqdn, "change_id": result.change_id})
 
     def delete(self, _id: str, _props: dict[str, Any]) -> None:
         # skip delete if we don't have the required props (state corruption)
-        if not all(
-            [
-                _props.get("subdomain"),
-                _props.get("nameservers"),
-                _props.get("api_url"),
-                _props.get("cpgw_api_key"),
-            ]
-        ):
+        if not all([_props.get("subdomain"), _props.get("nameservers"), _props.get("api_url")]):
             return
-        asyncio.run(
-            asyncio.to_thread(
-                delete_dns_delegation,
-                subdomain=_props["subdomain"],
-                nameservers=_props["nameservers"],
-                api_url=_props["api_url"],
-                cpgw_api_key=_props["cpgw_api_key"],
-            )
+        if _made_by_an_earlier_installer(_props, "DNS delegation"):
+            return
+        delete_dns_delegation(
+            subdomain=_props["subdomain"],
+            nameservers=_props["nameservers"],
+            **_as_the_owner(_props),
         )
 
 
@@ -591,7 +777,7 @@ class DnsDelegation(Resource):
             "subdomain": args.subdomain,
             "nameservers": args.nameservers,
             "api_url": args.api_url,
-            "cpgw_api_key": args.cpgw_api_key,
+            "environment_id": args.environment_id,
         }
         super().__init__(
             DnsDelegationProvider(),
@@ -610,28 +796,22 @@ class DatadogApiKeyArgs:
     """Arguments for creating a Datadog API Key via cpgw."""
 
     api_url: pulumi.Input[str]
-    cpgw_api_key: pulumi.Input[str]
+    environment_id: pulumi.Input[str]
 
     def __init__(
         self,
         api_url: pulumi.Input[str],
-        cpgw_api_key: pulumi.Input[str],
+        environment_id: pulumi.Input[str],
     ):
         self.api_url = api_url
-        self.cpgw_api_key = cpgw_api_key
+        self.environment_id = environment_id
 
 
 class DatadogApiKeyProvider(ResourceProvider):
     """Provider for managing Datadog API keys via cpgw."""
 
     def create(self, props: dict[str, Any]) -> CreateResult:
-        result = asyncio.run(
-            asyncio.to_thread(
-                create_datadog_api_key,
-                api_url=props["api_url"],
-                cpgw_api_key=props["cpgw_api_key"],
-            )
-        )
+        result = create_datadog_api_key(**_as_the_owner(props))
 
         return CreateResult(
             result.key_id,
@@ -639,26 +819,26 @@ class DatadogApiKeyProvider(ResourceProvider):
         )
 
     def diff(self, _id: str, _olds: dict[str, Any], _news: dict[str, Any]) -> DiffResult:
-        # Datadog keys are immutable - no changes supported
+        # Datadog keys are immutable: only what delete will need is kept current
         return DiffResult(
-            changes=False,
+            changes=_what_delete_needs_changed(_olds, _news),
             replaces=[],
             stables=["api_key", "key_id"],
             delete_before_replace=True,
         )
 
+    def update(self, _id: str, _olds: dict[str, Any], _news: dict[str, Any]) -> UpdateResult:
+        return UpdateResult(
+            {**_news, "api_key": _olds.get("api_key"), "key_id": _olds.get("key_id")}
+        )
+
     def delete(self, _id: str, _props: dict[str, Any]) -> None:
         # skip delete if we don't have the required props (state corruption)
-        if not all([_props.get("key_id"), _props.get("api_url"), _props.get("cpgw_api_key")]):
+        if not all([_props.get("key_id"), _props.get("api_url")]):
             return
-        asyncio.run(
-            asyncio.to_thread(
-                delete_datadog_api_key,
-                key_id=_props["key_id"],
-                api_url=_props["api_url"],
-                cpgw_api_key=_props["cpgw_api_key"],
-            )
-        )
+        if _made_by_an_earlier_installer(_props, "Datadog API key"):
+            return
+        delete_datadog_api_key(key_id=_props["key_id"], **_as_the_owner(_props))
 
 
 class DatadogApiKey(Resource):
@@ -683,7 +863,7 @@ class DatadogApiKey(Resource):
             "api_key": None,
             "key_id": None,
             "api_url": args.api_url,
-            "cpgw_api_key": args.cpgw_api_key,
+            "environment_id": args.environment_id,
         }
         super().__init__(
             DatadogApiKeyProvider(),
@@ -703,17 +883,17 @@ class AmpAccessArgs:
 
     workload_role_arn: pulumi.Input[str]
     api_url: pulumi.Input[str]
-    cpgw_api_key: pulumi.Input[str]
+    environment_id: pulumi.Input[str]
 
     def __init__(
         self,
         workload_role_arn: pulumi.Input[str],
         api_url: pulumi.Input[str],
-        cpgw_api_key: pulumi.Input[str],
+        environment_id: pulumi.Input[str],
     ):
         self.workload_role_arn = workload_role_arn
         self.api_url = api_url
-        self.cpgw_api_key = cpgw_api_key
+        self.environment_id = environment_id
 
 
 class AmpAccessProvider(ResourceProvider):
@@ -729,13 +909,8 @@ class AmpAccessProvider(ResourceProvider):
                 time.sleep(delay)
 
             try:
-                result = asyncio.run(
-                    asyncio.to_thread(
-                        create_amp_access,
-                        workload_role_arn=props["workload_role_arn"],
-                        api_url=props["api_url"],
-                        cpgw_api_key=props["cpgw_api_key"],
-                    )
+                result = create_amp_access(
+                    workload_role_arn=props["workload_role_arn"], **_as_the_owner(props)
                 )
 
                 return CreateResult(
@@ -754,8 +929,9 @@ class AmpAccessProvider(ResourceProvider):
         raise last_error or Exception("AmpAccess creation failed after retries")
 
     def diff(self, _id: str, _olds: dict[str, Any], _news: dict[str, Any]) -> DiffResult:
-        # Replace if workload_role_arn changes
-        changes = _olds.get("workload_role_arn") != _news.get("workload_role_arn")
+        changes = _olds.get("workload_role_arn") != _news.get(
+            "workload_role_arn"
+        ) or _what_delete_needs_changed(_olds, _news)
         return DiffResult(
             changes=changes,
             replaces=[],
@@ -764,6 +940,16 @@ class AmpAccessProvider(ResourceProvider):
         )
 
     def update(self, _id: str, _olds: dict[str, Any], _news: dict[str, Any]) -> UpdateResult:
+        if _olds.get("workload_role_arn") == _news.get("workload_role_arn"):
+            return UpdateResult(
+                {
+                    **_news,
+                    **{
+                        prop: _olds.get(prop)
+                        for prop in ("pinecone_role_arn", "amp_remote_write_endpoint", "amp_region")
+                    },
+                }
+            )
         # retry with exponential backoff for IAM eventual consistency
         max_retries = 5
         last_error = None
@@ -774,13 +960,8 @@ class AmpAccessProvider(ResourceProvider):
                 time.sleep(delay)
 
             try:
-                result = asyncio.run(
-                    asyncio.to_thread(
-                        create_amp_access,
-                        workload_role_arn=_news["workload_role_arn"],
-                        api_url=_news["api_url"],
-                        cpgw_api_key=_news["cpgw_api_key"],
-                    )
+                result = create_amp_access(
+                    workload_role_arn=_news["workload_role_arn"], **_as_the_owner(_news)
                 )
                 return UpdateResult(
                     {
@@ -797,15 +978,11 @@ class AmpAccessProvider(ResourceProvider):
         raise last_error or Exception("AmpAccess update failed after retries")
 
     def delete(self, _id: str, _props: dict[str, Any]) -> None:
-        if not all([_props.get("api_url"), _props.get("cpgw_api_key")]):
+        if not _props.get("api_url"):
             return
-        asyncio.run(
-            asyncio.to_thread(
-                delete_amp_access,
-                api_url=_props["api_url"],
-                cpgw_api_key=_props["cpgw_api_key"],
-            )
-        )
+        if _made_by_an_earlier_installer(_props, "metrics access"):
+            return
+        delete_amp_access(**_as_the_owner(_props))
 
 
 class AmpAccess(Resource):
@@ -827,12 +1004,66 @@ class AmpAccess(Resource):
             "amp_region": None,
             "workload_role_arn": args.workload_role_arn,
             "api_url": args.api_url,
-            "cpgw_api_key": args.cpgw_api_key,
+            "environment_id": args.environment_id,
         }
         super().__init__(
             AmpAccessProvider(),
             name,
             full_args,
+            opts,
+        )
+
+
+# =============================================================================
+# SliProject Resource
+# =============================================================================
+
+
+class SliProjectArgs:
+    def __init__(
+        self,
+        api_url: pulumi.Input[str],
+        environment_id: pulumi.Input[str],
+    ):
+        self.api_url = api_url
+        self.environment_id = environment_id
+
+
+class SliProjectProvider(ResourceProvider):
+    """The project the cell's health checks work in. The control plane removes it with the
+    environment, so there is nothing to delete here."""
+
+    def create(self, props: dict[str, Any]) -> CreateResult:
+        project = ensure_sli_project(**_as_the_owner(props))
+        return CreateResult(project.project_id, {**props, "project_id": project.project_id})
+
+    def diff(self, _id: str, _olds: dict[str, Any], _news: dict[str, Any]) -> DiffResult:
+        replaces = (
+            ["environment_id"] if _olds.get("environment_id") != _news.get("environment_id") else []
+        )
+        return DiffResult(changes=bool(replaces), replaces=replaces, stables=["project_id"])
+
+    def delete(self, _id: str, _props: dict[str, Any]) -> None:
+        return None
+
+
+class SliProject(Resource):
+    project_id: Output[str]
+
+    def __init__(
+        self,
+        name: str,
+        args: SliProjectArgs,
+        opts: pulumi.ResourceOptions | None = None,
+    ):
+        super().__init__(
+            SliProjectProvider(),
+            name,
+            {
+                "project_id": None,
+                "api_url": args.api_url,
+                "environment_id": args.environment_id,
+            },
             opts,
         )
 
@@ -859,6 +1090,9 @@ class CpgwApiKeyArgs:
 
 
 class CpgwApiKeyProvider(ResourceProvider):
+    """Kept for stacks installed earlier: Pulumi unpickles it by import path to delete their
+    gateway key, so it must stay importable here with a working delete. Nothing creates one."""
+
     def create(self, props: dict[str, Any]) -> CreateResult:
         result = asyncio.run(
             asyncio.to_thread(

@@ -4,7 +4,7 @@ import re
 
 import pulumi
 
-from .providers import Environment
+from .providers import Environment, EnvironmentName
 
 ORG_NAME_MAX_LENGTH = 16
 
@@ -18,8 +18,8 @@ PINECONE_HOSTED_DOMAIN = "pinecone.io"
 PRIVATE_CERTIFICATE_LABEL = "private"
 
 
-def cell_name(environment: Environment) -> pulumi.Output[str]:
-    """Derive cell name from environment: e.g. pinecone-byoc-ef7a"""
+def cell_name(environment: EnvironmentName | Environment) -> pulumi.Output[str]:
+    """Derive cell name from the environment's name: e.g. pinecone-byoc-ef7a"""
 
     def sanitize(name: str) -> str:
         return re.sub(r"[^a-z0-9]", "", name.lower())[:ORG_NAME_MAX_LENGTH]

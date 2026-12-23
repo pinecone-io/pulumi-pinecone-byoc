@@ -21,13 +21,10 @@ def postgres_url(host: str, port: int, username: str, password: str, db_name: st
 
 
 class K8sSecrets(pulumi.ComponentResource):
-    cpgw_api_key: pulumi.Output[str]
-
     def __init__(
         self,
         name: str,
         k8s_provider: pulumi.ProviderResource,
-        cpgw_api_key: pulumi.Input[str],
         dd_api_key: pulumi.Input[str] | None = None,
         control_db: Any | None = None,
         system_db: Any | None = None,
@@ -36,8 +33,6 @@ class K8sSecrets(pulumi.ComponentResource):
         opts: pulumi.ResourceOptions | None = None,
     ):
         super().__init__("pinecone:byoc:K8sSecrets", name, None, opts)
-
-        self.cpgw_api_key = pulumi.Output.secret(cpgw_api_key)
 
         self.namespace = k8s.core.v1.Namespace(
             f"{name}-external-secrets-ns",
@@ -59,19 +54,6 @@ class K8sSecrets(pulumi.ComponentResource):
             parent=self,
             provider=k8s_provider,
             depends_on=[self.namespace],
-        )
-
-        k8s.core.v1.Secret(
-            f"{name}-cpgw-credentials",
-            metadata=k8s.meta.v1.ObjectMetaArgs(
-                name="cpgw-credentials",
-                namespace="external-secrets",
-            ),
-            data={
-                "api-key": b64(self.cpgw_api_key),
-            },
-            type="Opaque",
-            opts=ns_opts,
         )
 
         # The key-rotator fills it; Pulumi only makes sure it exists.
@@ -130,12 +112,7 @@ class K8sSecrets(pulumi.ComponentResource):
         if control_db is not None and system_db is not None:
             self._create_db_secrets(name, k8s_provider, control_db, system_db)
 
-        self.register_outputs(
-            {
-                "cpgw_api_key": self.cpgw_api_key,
-                "namespace": self.namespace.metadata.name,
-            }
-        )
+        self.register_outputs({"namespace": self.namespace.metadata.name})
 
     def _create_db_secrets(
         self,

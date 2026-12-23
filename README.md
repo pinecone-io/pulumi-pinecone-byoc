@@ -16,10 +16,11 @@ curl -fsSL https://raw.githubusercontent.com/pinecone-io/pulumi-pinecone-byoc/ma
 
 This will:
 1. Select your cloud provider (AWS, GCP, or Azure)
-2. Check that required tools are installed (Python 3.12+, uv, cloud CLI, Pulumi, kubectl)
+2. Check that required tools are installed (Python 3.12+, uv, cloud CLI, Pulumi, kubectl), and install the Pinecone CLI if it is missing
 3. Verify your cloud credentials
-4. Run an interactive setup wizard
-5. Generate a complete Pulumi project
+4. Sign you in to Pinecone in your browser and confirm the organization the cluster is for
+5. Run an interactive setup wizard
+6. Generate a complete Pulumi project
 
 Then deploy:
 
@@ -29,6 +30,10 @@ pulumi up
 ```
 
 Provisioning takes approximately 25-30 minutes.
+
+`pulumi up` and `pulumi destroy` are authorized by your Pinecone CLI login, not by an API
+key: run them as an organization owner, and run `pc login` again if one reports that the
+login is missing.
 
 ## Prerequisites
 
@@ -40,6 +45,7 @@ Provisioning takes approximately 25-30 minutes.
 | uv | Package manager | [docs.astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/) |
 | Pulumi | Infrastructure | [pulumi.com/docs/install](https://www.pulumi.com/docs/install/) |
 | kubectl | Cluster access | [kubernetes.io](https://kubernetes.io/docs/tasks/tools/) |
+| Pinecone CLI (`pc`) | Sign-in as an organization owner | `curl -fsSL https://pinecone.io/install.sh \| sh` |
 
 ### Cloud-Specific Tools
 
@@ -205,7 +211,6 @@ config = pulumi.Config()
 cluster = PineconeAWSCluster(
     "pinecone-aws-cluster",
     PineconeAWSClusterArgs(
-        pinecone_api_key=config.require_secret("pinecone_api_key"),
         pinecone_version=config.require("pinecone_version"),
         region=config.require("region"),
         availability_zones=config.require_object("availability_zones"),
@@ -291,8 +296,13 @@ az account show
 To destroy all resources:
 
 ```bash
+pc login    # as an owner of the organization the environment belongs to
 pulumi destroy
 ```
+
+The environment is removed from Pinecone as its owner, so the destroy needs the same sign-in
+as the install. Without it, or signed in to another organization (`pc target`), the destroy
+stops before it removes anything.
 
 Note: If `deletion_protection` is enabled (default), you'll need to disable it first or manually delete protected resources.
 
@@ -308,7 +318,8 @@ uv run ruff check . && uv run ruff format --check . && uv run ty check
 
 Anything that provisions real infrastructure is marked and deselected by default.
 `integration` builds a network and asserts against it; `e2e` deploys a whole
-cluster, takes around an hour, and needs `PINECONE_API_KEY`:
+cluster, takes around an hour, and needs an organization owner signed in with
+`pc login`:
 
 ```bash
 uv run pytest -m e2e tests/test_vanilla_e2e.py -s

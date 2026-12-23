@@ -37,6 +37,14 @@ class ServiceAccounts:
         self.pulumi_sa = pulumi_sa
 
 
+def issuer_url(project: str, location: str, cluster_name: str) -> str:
+    """The `iss` of the tokens a GKE cluster signs, which GKE reports nowhere."""
+    return (
+        f"https://container.googleapis.com/v1/projects/{project}"
+        f"/locations/{location}/clusters/{cluster_name}"
+    )
+
+
 class GKEResult:
     def __init__(
         self,
@@ -326,6 +334,10 @@ users:
             pulumi_sa=pulumi_sa,
         )
 
+        self._oidc_issuer_url = cluster.name.apply(
+            lambda cluster_name: issuer_url(config.project, config.region, cluster_name)
+        )
+
         self._result = GKEResult(
             cluster=cluster,
             node_pools=node_pools,
@@ -416,6 +428,10 @@ users:
     @property
     def k8s_provider(self) -> k8s.Provider:
         return self._result.k8s_provider
+
+    @property
+    def oidc_issuer_url(self) -> pulumi.Output[str]:
+        return self._oidc_issuer_url
 
     @property
     def result(self) -> GKEResult:

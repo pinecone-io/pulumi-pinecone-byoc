@@ -8,6 +8,8 @@ from pulumi_pinecone_byoc.common.naming import (
 )
 
 DYNAMIC = "pulumi-python:dynamic:Resource"
+SECRET_SIG = pulumi.runtime.rpc._special_sig_key
+SECRET_VALUE = pulumi.runtime.rpc._special_secret_sig
 NS_RECORD = "aws:route53/record:Record"
 
 
@@ -41,13 +43,11 @@ class Engine(pulumi.runtime.Mocks):
 
     def delegations(self):
         return [
-            name
-            for typ, name, inputs in self.resources
-            if typ == DYNAMIC and "cpgw_api_key" in inputs
+            name for typ, name, inputs in self.resources if typ == DYNAMIC and "subdomain" in inputs
         ]
 
 
-def dns(parent_zone_id=None, domain="pinecone.io", delegation_wait_seconds=0):
+def dns(parent_zone_id=None, domain="pinecone.io", delegation_wait_seconds=0, certify=True):
     engine = Engine()
     pulumi.runtime.set_mocks(engine, preview=False)
     component = DNS(
@@ -55,12 +55,15 @@ def dns(parent_zone_id=None, domain="pinecone.io", delegation_wait_seconds=0):
         subdomain="aws-us-east-2-ab12",
         fqdn=f"aws-us-east-2-ab12.byoc.{domain}",
         domain=domain,
-        api_url="https://api-staging.pinecone.io",
-        cpgw_api_key="not-a-key",
         parent_zone_id=parent_zone_id,
         pinecone_hosted=domain == "pinecone.io",
         delegation_wait_seconds=delegation_wait_seconds,
     )
+    if certify:
+        component.certify(
+            api_url="https://api-staging.pinecone.io",
+            environment_id="env-1",
+        )
     return engine, component
 
 
@@ -213,6 +216,38 @@ def test_how_long_the_first_up_waits(parent_zone_id, wait, counters):
         attempts = [n for typ, n, _i in engine.resources if typ == DYNAMIC and "attempt" in n]
         assert [i["wait_seconds"] for i in waits] == [wait]
         assert len(attempts) == counters
+
+    return pulumi.Output.all(component.certificate_arn, component.private_certificate_arn).apply(
+        check
+    )
+
+
+@pytest.mark.parametrize("domain", ["pinecone.io", "corp.example.com"])
+@pulumi.runtime.test
+def test_before_the_cluster_exists_nothing_asks_the_control_plane_or_for_a_certificate(domain):
+    engine, component = dns(domain=domain, certify=False)
+
+    def check(_zone):
+        assert engine.delegations() == []
+        assert not [t for t, _n, _i in engine.resources if t == "aws:acm/certificate:Certificate"]
+        waits = [n for t, n, i in engine.resources if t == DYNAMIC and "wait_seconds" in i]
+        assert len(waits) == (0 if domain == "pinecone.io" else 1)
+
+    waited_for = [component.zone.id]
+    if component.delegated is not None:
+        waited_for.append(component.delegated.nameservers_seen)
+    return pulumi.Output.all(*waited_for).apply(check)
+
+
+@pulumi.runtime.test
+def test_the_delegation_the_control_plane_writes_is_asked_for_by_environment_id():
+    engine, component = dns()
+
+    def check(_arns):
+        ((_typ, _name, inputs),) = [r for r in engine.resources if "subdomain" in r[2]]
+        assert inputs["environment_id"] == "env-1"
+        assert "pinecone_api_key" not in inputs
+        assert "cpgw_api_key" not in inputs
 
     return pulumi.Output.all(component.certificate_arn, component.private_certificate_arn).apply(
         check

@@ -22,26 +22,11 @@ def gates_on(source: str, check: str) -> bool:
 @pytest.mark.parametrize("cls", CREDS, ids=lambda c: c.__name__)
 def test_run_refuses_to_continue_past_any_failed_check(cls):
     run = inspect.getsource(cls.run)
-    source = run + inspect.getsource(cls._validated_api_key)
 
-    assert "_run_non_interactive" not in source
-    assert "self._validated_api_key(output_dir)" in run
+    assert "_run_non_interactive" not in run
 
-    for check in ("_validate_api_key", CREDS[cls], "_run_preflight_checks"):
-        assert gates_on(source, check), f"{cls.__name__}.run must stop on a failed {check}"
-
-
-@pytest.mark.parametrize("cls", CREDS, ids=lambda c: c.__name__)
-def test_destroy_does_not_validate_the_api_key(cls, monkeypatch):
-    wizard_ = cls(non_interactive=True, destroy=True)
-    monkeypatch.setattr(wizard_, "_get_api_key", lambda: "pcsk_fake")
-    monkeypatch.setattr(
-        wizard_,
-        "_validate_api_key",
-        lambda key: pytest.fail("destroy must not validate the API key"),
-    )
-
-    assert wizard_._validated_api_key(".") == "pcsk_fake"
+    for check in ("_authorized", CREDS[cls], "_run_preflight_checks"):
+        assert gates_on(run, check), f"{cls.__name__}.run must stop on a failed {check}"
 
 
 def test_non_interactive_never_reads_stdin():

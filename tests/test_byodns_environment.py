@@ -14,14 +14,22 @@ ENVIRONMENT = {
 def call(monkeypatch, response, domain, warnings):
     sent = {}
 
-    def request(_method, _url, headers=None, body=None):
+    def request(_method, _url, headers=None, body=None, max_retries=3):
         sent.update(body or {})
         return response
 
     monkeypatch.setattr(api, "request", request)
+    monkeypatch.setattr(api, "access_token", lambda: "not-a-token")
     monkeypatch.setattr(api.pulumi.log, "warn", warnings.append)
     environment = create_environment(
-        "aws", "us-east-2", "ci", "https://api", "not-a-key", domain=domain
+        "aws",
+        "us-east-2",
+        "ci",
+        "https://api",
+        name=ENVIRONMENT["name"],
+        issuer="https://oidc.example.test/id/ab12",
+        proof="not-a-proof",
+        domain=domain,
     )
     return sent, environment
 

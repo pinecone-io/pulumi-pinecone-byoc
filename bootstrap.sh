@@ -76,6 +76,14 @@ check_command "uv" "uv" "https://docs.astral.sh/uv/getting-started/installation/
 check_command "pulumi" "Pulumi CLI" "https://www.pulumi.com/docs/install/" || missing=1
 check_command "kubectl" "kubectl" "https://kubernetes.io/docs/tasks/tools/" || missing=1
 
+# the organization owner signs in with the Pinecone CLI; the wizard runs the login
+PINECONE_CLI_INSTALL_URL="https://pinecone.io/install.sh"
+if ! command -v pc &> /dev/null; then
+    echo -e "  ${DIM}Installing the Pinecone CLI (pc)...${RESET}"
+    curl -fsSL "$PINECONE_CLI_INSTALL_URL" | sh || true
+fi
+check_command "pc" "Pinecone CLI" "curl -fsSL $PINECONE_CLI_INSTALL_URL | sh" || missing=1
+
 # cloud-specific tool checks
 if [ "$CLOUD" = "aws" ]; then
     check_command "aws" "AWS CLI" "https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html" || missing=1

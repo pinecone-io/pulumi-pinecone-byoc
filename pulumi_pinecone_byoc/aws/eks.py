@@ -30,6 +30,12 @@ def ami_type_for(instance_type: str) -> str:
 AWS_EKS_CLUSTER_NAME_LIMIT = 100
 
 
+def issuer_url(oidc_provider_url: str) -> str:
+    """The `iss` of the cluster's tokens. IAM hands back its OIDC provider's URL with or
+    without the scheme."""
+    return f"https://{oidc_provider_url.removeprefix('https://')}"
+
+
 class EKS(pulumi.ComponentResource):
     """
     Creates an EKS cluster with:
@@ -327,6 +333,10 @@ spec:
     @property
     def oidc_provider_url(self) -> pulumi.Output[str]:
         return self.cluster.core.oidc_provider.url
+
+    @property
+    def oidc_issuer_url(self) -> pulumi.Output[str]:
+        return self.oidc_provider_url.apply(issuer_url)
 
     @property
     def node_role_arn(self) -> pulumi.Output[str]:

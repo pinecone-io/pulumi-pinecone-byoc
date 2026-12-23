@@ -433,7 +433,6 @@ def cluster(**kwargs):
     return PineconeAWSCluster(
         name="pc",
         args=PineconeAWSClusterArgs(
-            pinecone_api_key="unused",
             pinecone_version="unused",
             region="us-east-2",
             availability_zones=["us-east-2a", "us-east-2b"],
@@ -483,12 +482,12 @@ def test_a_network_only_cluster_exposes_the_subnets_a_later_deploy_needs(engine)
 
 
 def test_network_only_is_off_by_default():
-    args = PineconeAWSClusterArgs(pinecone_api_key="unused", pinecone_version="unused")
+    args = PineconeAWSClusterArgs(pinecone_version="unused")
     assert args.network_only is False, "a normal deploy must still build the whole cluster"
 
 
 def build_config(**kwargs):
-    args = PineconeAWSClusterArgs(pinecone_api_key="unused", pinecone_version="unused", **kwargs)
+    args = PineconeAWSClusterArgs(pinecone_version="unused", **kwargs)
     return PineconeAWSCluster._build_config(object.__new__(PineconeAWSCluster), args)
 
 

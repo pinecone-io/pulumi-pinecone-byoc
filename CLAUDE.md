@@ -2,10 +2,11 @@
 
 ## Never echo a secret
 
-This module handles live credentials: the customer's Pinecone API key, a cpgw API
-key, a Datadog API key, and cloud credentials. The e2e harness streams command
-output to a log file, prints it to stdout, and uploads it
-as a CI artifact — and installer pod output is echoed into the GitHub job log,
+This module handles live credentials: the access token of a Pinecone CLI login, the cluster's kubeconfig and the service-account
+tokens minted with it for the control plane, the cpgw API key that the state of a
+stack from an earlier installer still holds, a Datadog API key, and cloud
+credentials. The e2e harness streams command output to a log file, prints it to
+stdout, and uploads it as a CI artifact — and installer pod output is echoed into the GitHub job log,
 which anyone with read access to the repository can download for 90 days.
 
 So the rule is not "be careful with logs". It is: **a secret must never reach
@@ -24,8 +25,8 @@ log_config.py` attaches it to the root logger, so it runs before any handler,
 including pytest's own capture. Write to a file by hand and you are outside it.
 
 **Pass secrets in the environment, not in arguments.** `run()` logs argv, and argv
-is visible to every process on the machine. The harness gives the wizard
-`PINECONE_API_KEY` via `env=`, and CI gives it through `env:` on the step.
+is visible to every process on the machine. Use `env=` in the harness and `env:` on a
+CI step.
 
 **Do not add these to a script, a test, or a workflow step:**
 
@@ -36,7 +37,8 @@ is visible to every process on the machine. The harness gives the wizard
 - `kubectl get secret ... -o yaml`, or `kubectl describe` on a resource whose spec
   carries literal credentials
 - `set -x` / `bash -x` in any step that has secrets in its environment
-- `echo "$PINECONE_API_KEY"`, and the same for cpgw, Datadog and Pulumi tokens
+- `echo "$PULUMI_ACCESS_TOKEN"`, and the same for cluster, CLI, cpgw and Datadog tokens
+- `pc auth status --json` anywhere its output is logged: it prints the access token
 
 **Use secret-typed config.** Stack config for credentials is written with
 `pulumi config set --secret`, so it is encrypted at rest and Pulumi masks it as
@@ -49,7 +51,7 @@ protection, and it blocks the push. `tests/test_redaction.py` documents the
 lengths it uses and why.
 
 **GitHub masks only registered secrets.** A token *derived* from a secret — a
-registry token fetched with a cpgw key, a kubeconfig, a presigned URL — is not
+registry token fetched with a cluster token, a kubeconfig, a presigned URL — is not
 masked, and neither is anything a pod prints.
 
 ### Before adding anything that logs

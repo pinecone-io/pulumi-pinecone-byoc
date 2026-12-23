@@ -8,8 +8,6 @@ import os
 import shutil
 import subprocess
 import sys
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 
 import yaml
@@ -21,7 +19,7 @@ from rich.status import Status
 # pinecone blue
 BLUE = "#002BFF"
 
-PINECONE_VERSION = "main-b6f56e3"
+PINECONE_VERSION = "main-ef79c40"
 
 EBS_CUSTOMER_KEY_NOTE = (
     "Persistent volumes are encrypted with the account's default EBS key. If it is "
@@ -34,6 +32,11 @@ PINECONE_HOSTED_DOMAIN = "pinecone.io"
 PRIVATE_CERTIFICATE_LABEL = "private"
 
 ZONES_OFFERED = 2
+
+# mirrors pulumi_pinecone_byoc/common/pinecone_cli.py, which this file cannot import (see
+# the layout note below). tests/wizard/test_pinecone_login.py holds the two to one answer
+PINECONE_CLI = "pc"
+PINECONE_CLI_INSTALL = "curl -fsSL https://pinecone.io/install.sh | sh"
 
 # mirrors EGRESS_TARGETS in pulumi_pinecone_byoc/aws/vpc_route.py, in boto3's spelling:
 # what a default route can leave by and still reach the registry. peering cannot, so a
@@ -211,7 +214,7 @@ class WizardState:
 
 
 class BaseSetupWizard:
-    TOTAL_STEPS = 13
+    TOTAL_STEPS = 12
     CLOUD_NAME: str = ""
     HEADER_TITLE: str = "Pinecone BYOC Setup Wizard"
     HEADER_SUBTITLE: str = "This wizard will set up everything you need to deploy Pinecone BYOC."
@@ -348,19 +351,15 @@ class BaseSetupWizard:
     }
     CONTROL_PLANE_KEYS: tuple[str, ...] = ()
 
-    def _validated_api_key(self, output_dir: str) -> str | None:
-        if not self._non_interactive:
-            self._print_header()
-            self._maybe_resume(output_dir)
-
-        api_key = self._get_api_key()
-        if not api_key:
-            return None
-
-        if not self._destroy and not self._validate_api_key(api_key):
-            return None
-
-        return api_key
+    def _authorized(self, output_dir: str) -> bool:
+        """Asked for, the install runs as the organization owner signed in to the Pinecone
+        CLI. A headless run has nobody to ask, and its first call to Pinecone fails unless
+        the CLI is signed in or the machine is on the tailnet."""
+        if self._non_interactive:
+            return True
+        self._print_header()
+        self._maybe_resume(output_dir)
+        return self._signed_in_to_pinecone()
 
     def _control_plane_overrides(self) -> dict[str, str]:
         return {
@@ -432,52 +431,74 @@ class BaseSetupWizard:
         console.print(f"  {self.HEADER_SUBTITLE}", style="dim")
         console.print()
 
-    def _get_api_key(self) -> str | None:
-        console.print()
-        console.print(f"  {self._step('Pinecone API Key')}")
-        console.print("  [dim]Find your key at app.pinecone.io[/]")
-        console.print()
+    @staticmethod
+    def _pinecone_login() -> dict:
+        """What the CLI says of its login, with the token it holds taken out: only whether
+        there is one leaves this function."""
+        try:
+            status = subprocess.run(
+                [PINECONE_CLI, "auth", "status", "--json"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            login = json.loads(status.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return {}
+        if not isinstance(login, dict):
+            return {}
+        token = login.pop("token", None)
+        login["signed_in"] = bool(isinstance(token, dict) and token.get("access_token"))
+        return login
 
-        env_key = os.environ.get("PINECONE_API_KEY")
-        if env_key:
-            use_env = self._prompt("Found PINECONE_API_KEY in environment. Use it? (Y/n)", "Y")
-            if use_env.lower() in ("y", "yes", ""):
-                return env_key
-
-        api_key = self._prompt("Enter your Pinecone API key", password=True)
-        if not api_key:
-            console.print("\n  [red]✗[/] API key is required")
-            return None
-
-        return api_key
-
-    def _validate_api_key(self, api_key: str) -> bool:
-        console.print()
-        console.print(f"  {self._step('Validating API Key')}")
-        console.print()
-
-        base = self._control_plane_overrides().get("api-url", "https://api.pinecone.io")
-
-        with Status("  [dim]Checking API key...[/]", console=console, spinner="dots"):
+    @staticmethod
+    def _run_pinecone_login() -> None:
+        """Its output is left on the terminal: captured, the CLI takes a script's two-step
+        flow. Its input is the terminal too, where `curl | bash` left us a spent pipe and
+        the CLI would not offer to open the browser."""
+        with contextlib.ExitStack() as opened:
             try:
-                req = urllib.request.Request(
-                    f"{base.rstrip('/')}/indexes",
-                    headers={"Api-Key": api_key},
-                )
-                with urllib.request.urlopen(req, timeout=10) as response:
-                    response.read()
+                terminal = opened.enter_context(open("/dev/tty"))
+            except OSError:
+                terminal = None
+            subprocess.run([PINECONE_CLI, "login"], stdin=terminal)
 
-                console.print("  [green]✓[/] API key is valid")
-                return True
-            except urllib.error.HTTPError as e:
-                if e.code == 401:
-                    console.print("  [red]✗[/] Invalid API key")
-                else:
-                    console.print(f"  [red]✗[/] API error: {e.code}")
-                return False
-            except Exception as e:
-                console.print(f"  [red]✗[/] Failed to validate API key: {e}")
-                return False
+    def _signed_in_to_pinecone(self) -> bool:
+        console.print()
+        console.print(f"  {self._step('Pinecone Sign-in')}")
+        console.print("  [dim]An organization owner signs in with the Pinecone CLI[/]")
+        console.print()
+
+        if shutil.which(PINECONE_CLI) is None:
+            console.print(f"  [red]✗[/] Pinecone CLI ({PINECONE_CLI}) not found")
+            console.print(f"  [dim]Install it first:[/] {PINECONE_CLI_INSTALL}")
+            return False
+
+        login = self._pinecone_login()
+        if not login.get("signed_in"):
+            console.print("  [dim]Signing in with your browser...[/]")
+            self._run_pinecone_login()
+            login = self._pinecone_login()
+        if not login.get("signed_in"):
+            console.print("  [red]✗[/] Not signed in to Pinecone")
+            console.print(f"  [dim]Run:[/] {PINECONE_CLI} login")
+            return False
+
+        organization = login.get("organization_name") or login.get("token_organization_id")
+        if not organization:
+            console.print("  [red]✗[/] The Pinecone CLI has no target organization")
+            console.print(f"  [dim]Run:[/] {PINECONE_CLI} target")
+            return False
+
+        console.print(f"  [green]✓[/] Signed in to organization [bold]{organization}[/]")
+        confirmed = self._prompt(f"Install BYOC for organization {organization}? (Y/n)", "Y")
+        if not self._yes(confirmed):
+            console.print(
+                f"  [dim]Choose another with:[/] {PINECONE_CLI} target --org <name>  "
+                f"[dim]or sign in again with:[/] {PINECONE_CLI} login"
+            )
+            return False
+        return True
 
     def _non_interactive_cidr(self) -> str | None:
         cidr = os.environ.get("PINECONE_VPC_CIDR")
@@ -1536,7 +1557,7 @@ class AWSPreflightChecker:
 
 class AWSSetupWizard(BaseSetupWizard):
     CONTROL_PLANE_KEYS = ("global-env", "api-url", "auth0-domain", "gcp-project")
-    TOTAL_STEPS = 17
+    TOTAL_STEPS = 16
     HEADER_TITLE = "Pinecone BYOC Setup Wizard"
     HEADER_SUBTITLE = "This wizard will set up everything you need to deploy Pinecone BYOC."
     DEFAULT_CIDR = "10.0.0.0/20"
@@ -1633,8 +1654,7 @@ class AWSSetupWizard(BaseSetupWizard):
         )
 
     def run(self, output_dir: str = ".") -> bool:
-        api_key = self._validated_api_key(output_dir)
-        if not api_key:
+        if not self._authorized(output_dir):
             return False
 
         if not self._validate_aws_creds():
@@ -1690,7 +1710,6 @@ class AWSSetupWizard(BaseSetupWizard):
         return self._generate_project(
             output_dir,
             project_name,
-            api_key,
             region,
             azs,
             cidr,
@@ -2317,7 +2336,6 @@ class AWSSetupWizard(BaseSetupWizard):
         self,
         output_dir: str,
         project_name: str,
-        api_key: str,
         region: str,
         azs: list[str],
         cidr: str,
@@ -2370,7 +2388,6 @@ __CONTROL_PLANE__
 cluster = PineconeAWSCluster(
     name="pinecone-aws-cluster",
     args=PineconeAWSClusterArgs(
-        pinecone_api_key=config.require_secret("pinecone-api-key"),
         pinecone_version=config.require("pinecone-version"),
         region=config.require("region"),
         vpc_cidr=config.get("vpc-cidr"),
@@ -2511,34 +2528,6 @@ if config.get_bool("public-access-enabled") is False:
             console.print(f"  [green]✓[/] Stack {stack_name} ready")
         else:
             console.print(f"  [yellow]⚠[/] Stack init: {result.stderr.strip()}")
-
-        # set api key as secret
-        with Status("  [dim]Storing API key securely...[/]", console=console, spinner="dots"):
-            result = subprocess.run(
-                [
-                    "pulumi",
-                    "config",
-                    "set",
-                    "--secret",
-                    "pinecone-api-key",
-                    api_key,
-                    "--stack",
-                    stack_name,
-                    "--cwd",
-                    output_dir,
-                ],
-                capture_output=True,
-                text=True,
-            )
-
-        if result.returncode != 0:
-            console.print(f"  [red]✗[/] Failed to store API key: {result.stderr.strip()}")
-            console.print(
-                "  [dim]Run manually:[/] pulumi config set --secret pinecone-api-key <key>"
-            )
-            return False
-
-        console.print("  [green]✓[/] API key stored securely")
 
         self._print_success(output_dir)
         return True
@@ -2868,8 +2857,7 @@ class GCPSetupWizard(BaseSetupWizard):
     CLOUD_NAME = "GCP"
 
     def run(self, output_dir: str = ".") -> bool:
-        api_key = self._validated_api_key(output_dir)
-        if not api_key:
+        if not self._authorized(output_dir):
             return False
 
         if not self._validate_gcp_creds():
@@ -2894,7 +2882,6 @@ class GCPSetupWizard(BaseSetupWizard):
         return self._generate_project(
             output_dir,
             project_name,
-            api_key,
             project_id,
             region,
             zones,
@@ -3091,7 +3078,6 @@ class GCPSetupWizard(BaseSetupWizard):
         self,
         output_dir: str,
         project_name: str,
-        api_key: str,
         project_id: str,
         region: str,
         zones: list[str],
@@ -3137,7 +3123,6 @@ __CONTROL_PLANE__
 cluster = PineconeGCPCluster(
     "pinecone-byoc",
     PineconeGCPClusterArgs(
-        pinecone_api_key=config.require_secret("pinecone-api-key"),
         pinecone_version=config.require("pinecone-version"),
         project=gcp_config.require("project"),
         region=config.require("region"),
@@ -3245,34 +3230,6 @@ if config.get_bool("public-access-enabled") is False:
             console.print(f"  [green]✓[/] Stack {stack_name} ready")
         else:
             console.print(f"  [yellow]⚠[/] Stack init: {result.stderr.strip()}")
-
-        # set api key as secret
-        with Status("  [dim]Storing API key securely...[/]", console=console, spinner="dots"):
-            result = subprocess.run(
-                [
-                    "pulumi",
-                    "config",
-                    "set",
-                    "--secret",
-                    "pinecone-api-key",
-                    api_key,
-                    "--stack",
-                    stack_name,
-                    "--cwd",
-                    output_dir,
-                ],
-                capture_output=True,
-                text=True,
-            )
-
-        if result.returncode != 0:
-            console.print(f"  [red]✗[/] Failed to store API key: {result.stderr.strip()}")
-            console.print(
-                "  [dim]Run manually:[/] pulumi config set --secret pinecone-api-key <key>"
-            )
-            return False
-
-        console.print("  [green]✓[/] API key stored securely")
 
         self._print_success(output_dir)
         return True
@@ -3670,8 +3627,7 @@ class AzureSetupWizard(BaseSetupWizard):
     CLOUD_NAME = "Azure"
 
     def run(self, output_dir: str = ".") -> bool:
-        api_key = self._validated_api_key(output_dir)
-        if not api_key:
+        if not self._authorized(output_dir):
             return False
 
         subscription_id = self._validate_azure_creds()
@@ -3699,7 +3655,6 @@ class AzureSetupWizard(BaseSetupWizard):
         return self._generate_project(
             output_dir,
             project_name,
-            api_key,
             subscription_id,
             region,
             zones,
@@ -3847,7 +3802,6 @@ class AzureSetupWizard(BaseSetupWizard):
         self,
         output_dir: str,
         project_name: str,
-        api_key: str,
         subscription_id: str,
         region: str,
         zones: list[str],
@@ -3890,7 +3844,6 @@ __CONTROL_PLANE__
 cluster = PineconeAzureCluster(
     "pinecone-byoc",
     PineconeAzureClusterArgs(
-        pinecone_api_key=config.require_secret("pinecone-api-key"),
         pinecone_version=config.require("pinecone-version"),
         subscription_id=config.require("subscription-id"),
         region=config.require("region"),
@@ -3996,33 +3949,6 @@ if config.get_bool("public-access-enabled") is False:
             console.print(f"  [green]✓[/] Stack {stack_name} ready")
         else:
             console.print(f"  [yellow]⚠[/] Stack init: {result.stderr.strip()}")
-
-        with Status("  [dim]Storing API key securely...[/]", console=console, spinner="dots"):
-            result = subprocess.run(
-                [
-                    "pulumi",
-                    "config",
-                    "set",
-                    "--secret",
-                    "pinecone-api-key",
-                    api_key,
-                    "--stack",
-                    stack_name,
-                    "--cwd",
-                    output_dir,
-                ],
-                capture_output=True,
-                text=True,
-            )
-
-        if result.returncode != 0:
-            console.print(f"  [red]✗[/] Failed to store API key: {result.stderr.strip()}")
-            console.print(
-                "  [dim]Run manually:[/] pulumi config set --secret pinecone-api-key <key>"
-            )
-            return False
-
-        console.print("  [green]✓[/] API key stored securely")
 
         self._print_success(output_dir)
         return True

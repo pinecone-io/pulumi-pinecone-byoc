@@ -7,7 +7,6 @@ config = pulumi.Config()
 cluster = PineconeAWSCluster(
     name="pinecone-aws-cluster",
     args=PineconeAWSClusterArgs(
-        pinecone_api_key="the network needs no key, and network_only asks for none",
         pinecone_version="unused",
         region=config.require("region"),
         vpc_cidr=config.require("vpc-cidr"),

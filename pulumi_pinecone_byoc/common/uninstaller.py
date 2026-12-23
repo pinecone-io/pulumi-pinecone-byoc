@@ -15,6 +15,11 @@ from pulumi.dynamic import (
     UpdateResult,
 )
 
+from .api import owner_headers, require_owner_of
+from .pinetools import API_TOKEN_DIR, WRITE_API_TOKEN
+
+# an install that failed early has no `tooling-sa`, and no indexes to delete either
+UNINSTALL_SCRIPT = f"{WRITE_API_TOKEN}; pinetools cluster uninstall --force"
 UNINSTALL_POD_ANNOTATIONS = {"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}
 
 
@@ -32,6 +37,7 @@ class ClusterUninstallerProvider(ResourceProvider):
             _olds.get("kubeconfig") != _news.get("kubeconfig")
             or _olds.get("pinetools_image") != _news.get("pinetools_image")
             or _olds.get("cloud") != _news.get("cloud")
+            or _olds.get("owner_org_id") != _news.get("owner_org_id")
         )
         return DiffResult(changes=changed)
 
@@ -42,6 +48,13 @@ class ClusterUninstallerProvider(ResourceProvider):
         import yaml
         from kubernetes import client, config
         from kubernetes.client.rest import ApiException
+
+        # first in every destroy: a login that is missing or for another organization stops it
+        # here, while the cell is still whole
+        if _props.get("owner_org_id"):
+            require_owner_of(_props["owner_org_id"])
+        else:
+            owner_headers()
 
         kubeconfig_str = _props.get("kubeconfig")
         if not kubeconfig_str:
@@ -70,7 +83,7 @@ class ClusterUninstallerProvider(ResourceProvider):
                     text=True,
                     timeout=10,
                 ).strip()
-                pulumi.log.info(f"Injected gcloud token: {token[:10]}...")
+                pulumi.log.info("Reaching the cluster with gcloud's access token")
                 for user in users:
                     user["user"] = {"token": token}
             except Exception as e:
@@ -118,6 +131,12 @@ class ClusterUninstallerProvider(ResourceProvider):
                     spec=client.V1PodSpec(
                         service_account_name="pinetools",
                         restart_policy="Never",
+                        volumes=[
+                            client.V1Volume(
+                                name="pinecone-api-token",
+                                empty_dir=client.V1EmptyDirVolumeSource(medium="Memory"),
+                            ),
+                        ],
                         tolerations=[
                             client.V1Toleration(
                                 key="node.kubernetes.io/disk-pressure",
@@ -136,7 +155,12 @@ class ClusterUninstallerProvider(ResourceProvider):
                                 name="pinetools",
                                 image=pinetools_image,
                                 command=["/bin/sh", "-c"],
-                                args=["pinetools cluster uninstall --force"],
+                                args=[UNINSTALL_SCRIPT],
+                                volume_mounts=[
+                                    client.V1VolumeMount(
+                                        name="pinecone-api-token", mount_path=API_TOKEN_DIR
+                                    ),
+                                ],
                                 env=[
                                     client.V1EnvVar(name="PINETOOLS_RECYCLE_RUN", value="1"),
                                 ],
@@ -252,12 +276,14 @@ class ClusterUninstaller(Resource):
         kubeconfig: pulumi.Input[str],
         pinetools_image: pulumi.Input[str],
         cloud: pulumi.Input[str],
+        owner_org_id: pulumi.Input[str] | None = None,
         opts: pulumi.ResourceOptions | None = None,
     ):
         props = {
             "kubeconfig": kubeconfig,
             "pinetools_image": pinetools_image,
             "cloud": cloud,
+            "owner_org_id": owner_org_id,
         }
         super().__init__(
             ClusterUninstallerProvider(),

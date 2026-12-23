@@ -1,4 +1,3 @@
-import os
 import sys
 
 from .commands import run
@@ -9,7 +8,6 @@ from .settings import e2e_azs
 def non_interactive_env(config, region, project_name, **overrides):
     """The answers a non-interactive run needs; AWS refuses a run that names no CIDR."""
     return {
-        "PINECONE_API_KEY": os.environ["PINECONE_API_KEY"],
         "PINECONE_REGION": region,
         "PINECONE_AZS": e2e_azs(config),
         "PINECONE_VPC_CIDR": "default",

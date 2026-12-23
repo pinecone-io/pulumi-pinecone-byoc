@@ -9,7 +9,7 @@ import pulumi_azuread as azuread
 
 from ..common.cred_refresher import RegistryCredentialRefresher
 from ..common.global_control_plane import CONTROL_PLANE_DEFAULTS, apply_defaults
-from ..common.k8s_configmaps import K8sConfigMaps
+from ..common.k8s_configmaps import K8sConfigMaps, workload_token_outputs
 from ..common.k8s_secrets import K8sSecrets
 from ..common.naming import PINECONE_HOSTED_DOMAIN, refuse_a_domain_only_aws_can_be_delegated
 from ..common.naming import cell_name as _cell_name
@@ -17,13 +17,15 @@ from ..common.pinetools import Pinetools
 from ..common.providers import (
     AmpAccess,
     AmpAccessArgs,
-    CpgwApiKey,
-    CpgwApiKeyArgs,
     DatadogApiKey,
     DatadogApiKeyArgs,
     Environment,
     EnvironmentArgs,
+    EnvironmentName,
+    EnvironmentNameArgs,
     RetiredApiKey,
+    SliProject,
+    SliProjectArgs,
 )
 from ..common.registry import AZURE_REGISTRY
 from ..common.uninstaller import ClusterUninstaller
@@ -104,7 +106,6 @@ class NodePool:
 @dataclass
 class PineconeAzureClusterArgs:
     # required
-    pinecone_api_key: pulumi.Input[str]
     pinecone_version: str
 
     # azure specific
@@ -178,49 +179,25 @@ class PineconeAzureCluster(pulumi.ComponentResource):
         )
         tenant_id = client_config.tenant_id
 
-        # phase 1: authentication
-        self._environment = Environment(
-            f"{config.resource_prefix}-environment",
-            EnvironmentArgs(
+        self._environment_name = EnvironmentName(
+            f"{config.resource_prefix}-environment-name",
+            EnvironmentNameArgs(
                 cloud="azure",
                 region=args.region,
                 global_env=args.global_env,
                 api_url=args.api_url,
-                secret=args.pinecone_api_key,
-                is_public_endpoint_enabled=args.public_access_enabled,
-                domain=args.domain if args.domain != PINECONE_HOSTED_DOMAIN else None,
             ),
             opts=child_opts,
         )
 
-        self._cell_name = _cell_name(self._environment)
+        self._cell_name = _cell_name(self._environment_name)
         self._resource_suffix = self._cell_name.apply(lambda cn: cn[-4:])
-
-        self._cpgw_api_key = CpgwApiKey(
-            f"{config.resource_prefix}-cpgw-api-key",
-            CpgwApiKeyArgs(
-                environment=self._environment.env_name,
-                api_url=args.api_url,
-                pinecone_api_key=args.pinecone_api_key,
-            ),
-            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._environment]),
-        )
 
         RetiredApiKey(
             f"{config.resource_prefix}-api-key",
             opts=pulumi.ResourceOptions(parent=self, retain_on_delete=True),
         )
 
-        self._datadog_api_key = DatadogApiKey(
-            f"{config.resource_prefix}-datadog-api-key",
-            DatadogApiKeyArgs(
-                api_url=args.api_url,
-                cpgw_api_key=self._cpgw_api_key.key,
-            ),
-            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._cpgw_api_key]),
-        )
-
-        # phase 2: infrastructure
         self._vnet = VNet(
             f"{config.resource_prefix}-vnet",
             config,
@@ -238,6 +215,47 @@ class PineconeAzureCluster(pulumi.ComponentResource):
             opts=pulumi.ResourceOptions(parent=self, depends_on=[self._vnet]),
         )
 
+        kubeconfig = self._aks.kubeconfig
+
+        self._environment = Environment(
+            f"{config.resource_prefix}-environment",
+            EnvironmentArgs(
+                cloud="azure",
+                region=args.region,
+                global_env=args.global_env,
+                api_url=args.api_url,
+                name=self._environment_name.env_name,
+                issuer=self._aks.oidc_issuer_url,
+                kubeconfig=kubeconfig,
+                is_public_endpoint_enabled=args.public_access_enabled,
+                domain=args.domain if args.domain != PINECONE_HOSTED_DOMAIN else None,
+                expected_org_id=self._environment_name.org_id,
+            ),
+            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._aks]),
+        )
+
+        environment = self._environment.env_name
+
+        self._sli_project = SliProject(
+            f"{config.resource_prefix}-sli-project",
+            SliProjectArgs(
+                api_url=args.api_url,
+                environment_id=self._environment.id,
+            ),
+            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._environment]),
+        )
+
+        self._datadog_api_key = DatadogApiKey(
+            f"{config.resource_prefix}-datadog-api-key",
+            DatadogApiKeyArgs(
+                api_url=args.api_url,
+                environment_id=self._environment.id,
+            ),
+            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._environment]),
+        )
+
+        # after the environment, so a destroy that stops at protected storage still holding
+        # data has not deregistered the cell
         self._storage = BlobStorage(
             f"{config.resource_prefix}-storage",
             config,
@@ -245,7 +263,7 @@ class PineconeAzureCluster(pulumi.ComponentResource):
             resource_group_name=self._vnet.resource_group_name,
             deletion_protection=args.deletion_protection,
             provider=provider,
-            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._aks]),
+            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._aks, self._environment]),
         )
 
         STORAGE_BLOB_DATA_CONTRIBUTOR_ROLE = "ba92f5b4-2d11-453d-a403-e96b0029c9fe"
@@ -263,20 +281,19 @@ class PineconeAzureCluster(pulumi.ComponentResource):
             opts=child_opts,
         )
 
-        # phase 3: dns & networking
-        self._subdomain = self._environment.env_name
+        self._subdomain = environment
 
         self._dns = DNS(
             f"{config.resource_prefix}-dns",
             subdomain=self._subdomain.apply(lambda name: name.removesuffix(".byoc")),
             parent_zone_name=f"byoc.{args.domain}",
             api_url=args.api_url,
-            cpgw_api_key=self._cpgw_api_key.key,
+            environment_id=self._environment.id,
             cell_name=self._cell_name,
             resource_group_name=self._vnet.resource_group_name,
             location=config.region,
             tags=config.tags(),
-            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._cpgw_api_key]),
+            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._environment]),
         )
 
         self._k8s_addons = K8sAddons(
@@ -310,14 +327,18 @@ class PineconeAzureCluster(pulumi.ComponentResource):
         )
 
         # storage integration: Azure AD app for data-importer blob access
+        # An identity that may only manage the applications it owns has to be named as an owner.
+        owners = [azuread.get_client_config_output().object_id]
         storage_integration_app = azuread.Application(
             f"{config.resource_prefix}-storage-integration-app",
             display_name=self._cell_name.apply(lambda cn: f"{cn}-storage-integration"),
+            owners=owners,
             opts=child_opts,
         )
         storage_integration_sp = azuread.ServicePrincipal(
             f"{config.resource_prefix}-storage-integration-sp",
             client_id=storage_integration_app.client_id,
+            owners=owners,
             opts=child_opts,
         )
         storage_integration_password = azuread.ServicePrincipalPassword(
@@ -344,11 +365,9 @@ class PineconeAzureCluster(pulumi.ComponentResource):
             opts=child_opts,
         )
 
-        # phase 4: k8s configuration
         self._k8s_secrets = K8sSecrets(
             f"{config.resource_prefix}-k8s-secrets",
             k8s_provider=self._aks.k8s_provider,
-            cpgw_api_key=self._cpgw_api_key.key,
             dd_api_key=self._datadog_api_key.api_key,
             azure_storage_access_key=self._storage.access_key,
             storage_integration_credentials={
@@ -356,11 +375,7 @@ class PineconeAzureCluster(pulumi.ComponentResource):
             },
             opts=pulumi.ResourceOptions(
                 parent=self,
-                depends_on=[
-                    self._aks,
-                    self._cpgw_api_key,
-                    self._datadog_api_key,
-                ],
+                depends_on=[self._aks, self._datadog_api_key],
             ),
         )
 
@@ -383,9 +398,9 @@ class PineconeAzureCluster(pulumi.ComponentResource):
             AmpAccessArgs(
                 workload_role_arn=f"arn:aws:iam::{args.amp_aws_account_id}:user/AmpCpgwIamManagerUser",
                 api_url=args.api_url,
-                cpgw_api_key=self._cpgw_api_key.key,
+                environment_id=self._environment.id,
             ),
-            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._cpgw_api_key]),
+            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._environment]),
         )
 
         pulumi_outputs = {
@@ -411,7 +426,6 @@ class PineconeAzureCluster(pulumi.ComponentResource):
             "image_registry": AZURE_REGISTRY.base_url,
             "default_node_arch": config.default_node_arch,
             "gcp_project": args.gcp_project,
-            "cpgw_admin_api_key_id": self._cpgw_api_key.key_id,
             "api_url": args.api_url,
             "auth0_domain": args.auth0_domain,
             "customer_tags": args.tags or {},
@@ -424,6 +438,7 @@ class PineconeAzureCluster(pulumi.ComponentResource):
             "aws_amp_ingest_role_arn": "",
             "azure_storage_integration_tenant_id": tenant_id,
             "azure_storage_integration_client_id": storage_integration_app.client_id,
+            **workload_token_outputs(self._environment),
         }
 
         self._k8s_configmaps = K8sConfigMaps(
@@ -448,7 +463,9 @@ class PineconeAzureCluster(pulumi.ComponentResource):
             k8s_provider=self._aks.k8s_provider,
             cpgw_url=args.api_url,
             registry=AZURE_REGISTRY.type,
-            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._k8s_secrets]),
+            opts=pulumi.ResourceOptions(
+                parent=self, depends_on=[self._k8s_secrets, self._environment]
+            ),
         )
 
         self._pinetools = Pinetools(
@@ -460,12 +477,12 @@ class PineconeAzureCluster(pulumi.ComponentResource):
             opts=pulumi.ResourceOptions(parent=self, depends_on=[self._aks, self._k8s_configmaps]),
         )
 
-        # phase 5: cleanup
         self._uninstaller = ClusterUninstaller(
             f"{config.resource_prefix}-uninstaller",
             kubeconfig=self._aks.kubeconfig,
             pinetools_image=AZURE_REGISTRY.pinetools_image(args.pinecone_version),
             cloud="azure",
+            owner_org_id=self._environment.org_id,
             opts=pulumi.ResourceOptions(
                 parent=self,
                 depends_on=[
@@ -478,6 +495,7 @@ class PineconeAzureCluster(pulumi.ComponentResource):
                     self._acr_refresher,
                     self._nlb,
                     self._pulumi_operator,
+                    self._environment,
                 ],
             ),
         )
@@ -494,8 +512,6 @@ class PineconeAzureCluster(pulumi.ComponentResource):
                 "environment_id": self._environment.id,
                 "environment_name": self._environment.env_name,
                 "subdomain": self._subdomain,
-                "cpgw_api_key": self._k8s_secrets.cpgw_api_key,
-                "cpgw_admin_api_key_id": self._cpgw_api_key.key_id,
                 "datadog_api_key_id": self._datadog_api_key.key_id,
                 "customer_tags": config.custom_tags,
                 "pulumi_backend_url": self._pulumi_operator.backend_url,
