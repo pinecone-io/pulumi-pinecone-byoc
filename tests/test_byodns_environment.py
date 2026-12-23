@@ -19,6 +19,7 @@ def call(monkeypatch, response, domain, warnings):
         return response
 
     monkeypatch.setattr(api, "request", request)
+    monkeypatch.setattr(api, "access_token", lambda: "not-a-token")
     monkeypatch.setattr(api.pulumi.log, "warn", warnings.append)
     environment = create_environment(
         "aws",

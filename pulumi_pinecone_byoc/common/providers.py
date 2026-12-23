@@ -274,6 +274,15 @@ class EnvironmentProvider(ResourceProvider):
         )
 
     def diff(self, _id: str, _olds: dict[str, Any], _news: dict[str, Any]) -> DiffResult:
+        # an environment this installer made always has its issuer. any other would be given a
+        # new name here, which replaces it and everything named after it
+        if not _olds.get("issuer"):
+            raise Exception(
+                f"environment {_olds.get('env_name') or _id} was installed by an earlier version "
+                f"of pulumi-pinecone-byoc, and this version would delete it and create another. "
+                f"Go back to the version it was installed with."
+            )
+
         # a replacement deletes the environment and creates it again, both as its owner.
         # owner_headers raises without the owner's login, so a replacement that could not
         # start stops here, before the delete

@@ -15,7 +15,7 @@ from pulumi.dynamic import (
     UpdateResult,
 )
 
-from .api import require_owner_of
+from .api import owner_headers, require_owner_of
 from .pinetools import API_TOKEN_DIR, WRITE_API_TOKEN
 
 # an install that failed early has no `tooling-sa`, and no indexes to delete either
@@ -53,6 +53,8 @@ class ClusterUninstallerProvider(ResourceProvider):
         # here, while the cell is still whole
         if _props.get("owner_org_id"):
             require_owner_of(_props["owner_org_id"])
+        else:
+            owner_headers()
 
         kubeconfig_str = _props.get("kubeconfig")
         if not kubeconfig_str:

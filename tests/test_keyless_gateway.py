@@ -476,6 +476,15 @@ def test_an_environment_is_replaced_by_a_signed_in_owner(gateway, signed_in):
     assert signed_in == ["pc"]
 
 
+def test_an_environment_of_an_earlier_installer_is_refused_and_not_replaced(gateway, signed_in):
+    earlier = {k: v for k, v in ENVIRONMENT_STATE.items() if k not in ("issuer", "name")}
+
+    with pytest.raises(Exception, match="earlier version"):
+        EnvironmentProvider().diff("env-1", {**earlier, "secret": "not-a-key"}, ENVIRONMENT_PROPS)
+
+    assert gateway.calls == []
+
+
 def test_an_unchanged_environment_has_no_diff(signed_out):
     diff = EnvironmentProvider().diff("env-1", ENVIRONMENT_STATE, ENVIRONMENT_PROPS)
 
@@ -648,9 +657,10 @@ def test_a_destroy_checks_the_login_before_it_touches_the_cluster(
         ClusterUninstallerProvider().delete("u", {"owner_org_id": "org-1"})
 
 
-def test_a_destroy_with_no_login_stops_before_it_touches_the_cluster(signed_out):
+@pytest.mark.parametrize("state", [{"owner_org_id": "org-1"}, {}])
+def test_a_destroy_with_no_login_stops_before_it_touches_the_cluster(signed_out, state):
     with pytest.raises(PineconeLoginRequired, match="pc login"):
-        ClusterUninstallerProvider().delete("u", {"owner_org_id": "org-1"})
+        ClusterUninstallerProvider().delete("u", state)
 
 
 # --- a machine the tailnet vouches for --------------------------------------
