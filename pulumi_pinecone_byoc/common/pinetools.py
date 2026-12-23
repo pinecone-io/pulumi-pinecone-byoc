@@ -27,8 +27,6 @@ K8S_MAX_JOB_NAME_LENGTH = 63
 
 
 def _job_name(pinecone_version: str) -> str:
-    """One name per version, at most `K8S_MAX_JOB_NAME_LENGTH` long: a version too long to fit is cut
-    and ends in a hash of the whole version, so two long versions never share a name."""
     name = f"pinetools-install-{re.sub(r'[^a-z0-9\-]', '', pinecone_version.lower())}".strip("-")
     if len(name) <= K8S_MAX_JOB_NAME_LENGTH:
         return name
