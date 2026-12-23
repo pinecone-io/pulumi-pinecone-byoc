@@ -23,19 +23,17 @@ exit 1
 """
 
 
-# Kubernetes copies a Job's name into its pods' `job-name` label, and a label value is
-# at most 63 characters.
-MAX_JOB_NAME = 63
+K8S_MAX_JOB_NAME_LENGTH = 63
 
 
 def _job_name(pinecone_version: str) -> str:
-    """One name per version, at most `MAX_JOB_NAME` long: a version too long to fit is cut
+    """One name per version, at most `K8S_MAX_JOB_NAME_LENGTH` long: a version too long to fit is cut
     and ends in a hash of the whole version, so two long versions never share a name."""
     name = f"pinetools-install-{re.sub(r'[^a-z0-9\-]', '', pinecone_version.lower())}".strip("-")
-    if len(name) <= MAX_JOB_NAME:
+    if len(name) <= K8S_MAX_JOB_NAME_LENGTH:
         return name
     digest = hashlib.sha256(pinecone_version.encode()).hexdigest()[:8]
-    return f"{name[: MAX_JOB_NAME - len(digest) - 1].rstrip('-')}-{digest}"
+    return f"{name[: K8S_MAX_JOB_NAME_LENGTH - len(digest) - 1].rstrip('-')}-{digest}"
 
 
 class Pinetools(pulumi.ComponentResource):

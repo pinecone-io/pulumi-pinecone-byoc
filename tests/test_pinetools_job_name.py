@@ -1,6 +1,6 @@
 import pytest
 
-from pulumi_pinecone_byoc.common.pinetools import MAX_JOB_NAME, _job_name
+from pulumi_pinecone_byoc.common.pinetools import K8S_MAX_JOB_NAME_LENGTH, _job_name
 
 
 @pytest.mark.parametrize(
@@ -16,7 +16,7 @@ def test_a_version_that_fits_keeps_its_name(version, name):
 
 def test_a_long_version_is_cut_to_a_valid_label():
     name = _job_name("ilia-byoc-integration-tests-dd-api-key-9df7c72")
-    assert len(name) <= MAX_JOB_NAME
+    assert len(name) <= K8S_MAX_JOB_NAME_LENGTH
     assert name.startswith("pinetools-install-ilia-byoc-integration")
     assert not name.endswith("-")
 
