@@ -19,7 +19,7 @@ from rich.status import Status
 # pinecone blue
 BLUE = "#002BFF"
 
-PINECONE_VERSION = "main-d3ad748"
+PINECONE_VERSION = "main-ef79c40"
 
 EBS_CUSTOMER_KEY_NOTE = (
     "Persistent volumes are encrypted with the account's default EBS key. If it is "
