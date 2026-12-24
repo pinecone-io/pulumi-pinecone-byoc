@@ -382,6 +382,7 @@ class PineconeAWSCluster(pulumi.ComponentResource):
             oidc_provider_arn=self._eks.oidc_provider_arn,
             oidc_provider_url=self._eks.oidc_provider_url,
             cell_name=self._cell_name,
+            node_role_arn=self._eks.node_role_arn,
             opts=pulumi.ResourceOptions(parent=self, depends_on=[self._eks]),
         )
 
@@ -467,6 +468,7 @@ class PineconeAWSCluster(pulumi.ComponentResource):
             "custom_ami_id": args.custom_ami_id,
             "default_node_arch": config.default_node_arch,
             "ebs_encryption": self._ebs_encryption.enabled,
+            "operator_scaling_groups": True,
             **workload_token_outputs(self._environment),
         }
 

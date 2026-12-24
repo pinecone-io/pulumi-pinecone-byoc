@@ -183,6 +183,16 @@ class EKS(pulumi.ComponentResource):
                 opts=opts,
             )
 
+        # EKS makes a profile per managed node group; the operator's own scaling groups
+        # find this one by the role's name
+        aws.iam.InstanceProfile(
+            f"{name}-node-profile",
+            name=role.name,
+            role=role.name,
+            tags=self.config.tags(Name=f"{self.config.resource_prefix}-node-role"),
+            opts=opts,
+        )
+
         return role
 
     def _create_user_data(self) -> pulumi.Output[str]:

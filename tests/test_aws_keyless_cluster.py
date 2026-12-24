@@ -238,6 +238,25 @@ def test_the_environment_is_set_up_by_its_id_with_no_credential(engine, name):
     assert engine.position("pc-environment") < engine.position(name)
 
 
+def test_the_operator_may_change_only_its_own_clusters_scaling_groups(engine):
+    a_cell()
+
+    policy = json.loads(engine.named("pc-pulumi-operator-operator-scaling-groups-policy")["policy"])
+    changes, *_reads = policy["Statement"]
+    assert changes["Resource"].endswith(":autoScalingGroupName/asg-*-acmecorp-byoc-ab12")
+    assert told(engine)["operator_scaling_groups"] is True
+
+
+def test_the_operator_may_pass_only_the_node_role(engine):
+    a_cell()
+
+    statements = json.loads(engine.named("pc-pulumi-operator-operator-eks-policy")["policy"])[
+        "Statement"
+    ]
+    [passing] = [s for s in statements if "iam:PassRole" in s["Action"]]
+    assert passing["Resource"] == told(engine)["aws_ec2_iam_role_arn"]
+
+
 def test_a_destroy_is_told_whose_login_to_check(engine):
     a_cell()
 

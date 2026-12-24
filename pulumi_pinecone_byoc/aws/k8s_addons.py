@@ -537,6 +537,8 @@ class K8sAddons(pulumi.ComponentResource):
                     },
                     "expanderPriorities": {
                         "10": [".*default.*"],
+                        # the executors' scale-in protected groups, before their managed ones
+                        "5": ["^asg-"],
                         "1": [".*"],
                     },
                 },
