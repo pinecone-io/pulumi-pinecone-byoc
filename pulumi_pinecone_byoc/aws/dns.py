@@ -10,6 +10,7 @@ from ..common.providers import (
     DnsDelegation,
     DnsDelegationArgs,
 )
+from .issued_certificate import IssuedCertificate
 
 
 class DNS(pulumi.ComponentResource):
@@ -175,11 +176,10 @@ class DNS(pulumi.ComponentResource):
             )
             validation_records.append(validation_record)
 
-        # Certificate validation
-        self.certificate_validation = aws.acm.CertificateValidation(
-            f"{name}-cert-validation",
-            certificate_arn=self.certificate.arn,
-            validation_record_fqdns=[r.fqdn for r in validation_records],
+        self.issued_certificate = IssuedCertificate(
+            f"{name}-cert-issued",
+            requested_arn=self.certificate.arn,
+            tags={**tags, "Name": f"{name}-cert"},
             opts=pulumi.ResourceOptions(parent=self, depends_on=validation_records),
         )
 
@@ -224,10 +224,10 @@ class DNS(pulumi.ComponentResource):
             )
             private_validation_records.append(private_validation_record)
 
-        self.private_certificate_validation = aws.acm.CertificateValidation(
-            f"{name}-private-cert-validation",
-            certificate_arn=self.private_certificate.arn,
-            validation_record_fqdns=[r.fqdn for r in private_validation_records],
+        self.issued_private_certificate = IssuedCertificate(
+            f"{name}-private-cert-issued",
+            requested_arn=self.private_certificate.arn,
+            tags={**tags, "Name": f"{name}-private-cert"},
             opts=pulumi.ResourceOptions(parent=self, depends_on=private_validation_records),
         )
 
@@ -235,8 +235,8 @@ class DNS(pulumi.ComponentResource):
             {
                 "zone_id": self.zone.id,
                 "zone_name_servers": self.zone.name_servers,
-                "certificate_arn": self.certificate_validation.certificate_arn,
-                "private_certificate_arn": self.private_certificate_validation.certificate_arn,
+                "certificate_arn": self.issued_certificate.certificate_arn,
+                "private_certificate_arn": self.issued_private_certificate.certificate_arn,
                 "fqdn": fqdn,
             }
         )
@@ -255,7 +255,7 @@ class DNS(pulumi.ComponentResource):
 
     @property
     def certificate_arn(self) -> pulumi.Output[str]:
-        return self.certificate_validation.certificate_arn
+        return self.issued_certificate.certificate_arn
 
     @property
     def subdomain(self) -> pulumi.Input[str]:
@@ -263,7 +263,7 @@ class DNS(pulumi.ComponentResource):
 
     @property
     def private_certificate_arn(self) -> pulumi.Output[str]:
-        return self.private_certificate_validation.certificate_arn
+        return self.issued_private_certificate.certificate_arn
 
     @property
     def private_dns_domains(self) -> list[pulumi.Output[str]]:
