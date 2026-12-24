@@ -467,6 +467,7 @@ class PineconeAWSCluster(pulumi.ComponentResource):
             "custom_ami_id": args.custom_ami_id,
             "default_node_arch": config.default_node_arch,
             "ebs_encryption": self._ebs_encryption.enabled,
+            "operator_scaling_groups": True,
             **workload_token_outputs(self._environment),
         }
 

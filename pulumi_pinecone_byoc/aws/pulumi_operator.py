@@ -335,6 +335,48 @@ class PulumiOperator(pulumi.ComponentResource):
             opts=opts,
         )
 
+        # EKS has no setting that keeps AWS from terminating a node it picks itself, so the
+        # operator runs the executors' nodes in scaling groups of its own
+        aws.iam.RolePolicy(
+            f"{name}-operator-scaling-groups-policy",
+            role=role.name,
+            policy=self._cell_name.apply(
+                lambda cn: json.dumps(
+                    {
+                        "Version": "2012-10-17",
+                        "Statement": [
+                            {
+                                "Effect": "Allow",
+                                "Action": [
+                                    "autoscaling:CreateAutoScalingGroup",
+                                    "autoscaling:UpdateAutoScalingGroup",
+                                    "autoscaling:DeleteAutoScalingGroup",
+                                    "autoscaling:SuspendProcesses",
+                                    "autoscaling:ResumeProcesses",
+                                ],
+                                "Resource": f"arn:aws:autoscaling:*:*:autoScalingGroup:*:autoScalingGroupName/asg-*-{cn}",
+                            },
+                            {
+                                "Effect": "Allow",
+                                "Action": [
+                                    "autoscaling:DescribeAutoScalingGroups",
+                                    "autoscaling:DescribeScalingActivities",
+                                ],
+                                "Resource": "*",
+                            },
+                            # AWS's public parameters naming the newest EKS node images
+                            {
+                                "Effect": "Allow",
+                                "Action": "ssm:GetParameters",
+                                "Resource": "arn:aws:ssm:*::parameter/aws/service/eks/optimized-ami/*",
+                            },
+                        ],
+                    }
+                )
+            ),
+            opts=opts,
+        )
+
         return role
 
     @property
