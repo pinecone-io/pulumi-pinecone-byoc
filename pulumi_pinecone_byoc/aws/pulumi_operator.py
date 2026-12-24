@@ -32,6 +32,7 @@ class PulumiOperator(pulumi.ComponentResource):
         oidc_provider_arn: pulumi.Input[str],
         oidc_provider_url: pulumi.Input[str],
         cell_name: pulumi.Input[str],
+        node_role_arn: pulumi.Input[str],
         operator_namespace: str = "pulumi-kubernetes-operator",
         opts: pulumi.ResourceOptions | None = None,
     ):
@@ -39,6 +40,7 @@ class PulumiOperator(pulumi.ComponentResource):
 
         self.config = config
         self._cell_name = pulumi.Output.from_input(cell_name)
+        self._node_role_arn = pulumi.Output.from_input(node_role_arn)
         self._resource_suffix = self._cell_name.apply(lambda cn: cn[-4:])
         child_opts = pulumi.ResourceOptions(parent=self)
 
@@ -286,44 +288,50 @@ class PulumiOperator(pulumi.ComponentResource):
         eks_policy = aws.iam.Policy(
             f"{name}-operator-eks-policy",
             description="Pulumi operator EKS nodepool management",
-            policy=json.dumps(
-                {
-                    "Version": "2012-10-17",
-                    "Statement": [
-                        {
-                            "Effect": "Allow",
-                            "Action": [
-                                # eks node group management
-                                "eks:Describe*",
-                                "eks:CreateNodegroup",
-                                "eks:DeleteNodegroup",
-                                "eks:ListNodegroups",
-                                "eks:UpdateNodegroupConfig",
-                                "eks:UpdateNodegroupVersion",
-                                "eks:TagResource",
-                                "eks:UntagResource",
-                                # launch template and instance management
-                                "ec2:Describe*",
-                                "ec2:CreateLaunchTemplate",
-                                "ec2:CreateLaunchTemplateVersion",
-                                "ec2:ModifyLaunchTemplate",
-                                "ec2:DeleteLaunchTemplate",
-                                "ec2:RunInstances",
-                                "ec2:CreateTags",
-                                "ec2:DeleteTags",
-                                # autoscaling tags
-                                "autoscaling:CreateOrUpdateTags",
-                                "autoscaling:DescribeTags",
-                                "autoscaling:DeleteTags",
-                                # pass role for node groups
-                                "iam:PassRole",
-                                "iam:GetRole",
-                                "iam:ListAttachedRolePolicies",
-                            ],
-                            "Resource": "*",
-                        }
-                    ],
-                }
+            policy=self._node_role_arn.apply(
+                lambda node_role_arn: json.dumps(
+                    {
+                        "Version": "2012-10-17",
+                        "Statement": [
+                            {
+                                "Effect": "Allow",
+                                "Action": [
+                                    # eks node group management
+                                    "eks:Describe*",
+                                    "eks:CreateNodegroup",
+                                    "eks:DeleteNodegroup",
+                                    "eks:ListNodegroups",
+                                    "eks:UpdateNodegroupConfig",
+                                    "eks:UpdateNodegroupVersion",
+                                    "eks:TagResource",
+                                    "eks:UntagResource",
+                                    # launch template and instance management
+                                    "ec2:Describe*",
+                                    "ec2:CreateLaunchTemplate",
+                                    "ec2:CreateLaunchTemplateVersion",
+                                    "ec2:ModifyLaunchTemplate",
+                                    "ec2:DeleteLaunchTemplate",
+                                    "ec2:RunInstances",
+                                    "ec2:CreateTags",
+                                    "ec2:DeleteTags",
+                                    # autoscaling tags
+                                    "autoscaling:CreateOrUpdateTags",
+                                    "autoscaling:DescribeTags",
+                                    "autoscaling:DeleteTags",
+                                    "iam:GetRole",
+                                    "iam:ListAttachedRolePolicies",
+                                ],
+                                "Resource": "*",
+                            },
+                            # the only role the operator's nodes run as
+                            {
+                                "Effect": "Allow",
+                                "Action": "iam:PassRole",
+                                "Resource": node_role_arn,
+                            },
+                        ],
+                    }
+                )
             ),
             opts=opts,
         )

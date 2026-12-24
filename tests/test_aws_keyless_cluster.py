@@ -247,6 +247,16 @@ def test_the_operator_may_change_only_its_own_clusters_scaling_groups(engine):
     assert told(engine)["operator_scaling_groups"] is True
 
 
+def test_the_operator_may_pass_only_the_node_role(engine):
+    a_cell()
+
+    statements = json.loads(engine.named("pc-pulumi-operator-operator-eks-policy")["policy"])[
+        "Statement"
+    ]
+    [passing] = [s for s in statements if "iam:PassRole" in s["Action"]]
+    assert passing["Resource"] == told(engine)["aws_ec2_iam_role_arn"]
+
+
 def test_a_destroy_is_told_whose_login_to_check(engine):
     a_cell()
 

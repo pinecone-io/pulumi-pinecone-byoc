@@ -382,6 +382,7 @@ class PineconeAWSCluster(pulumi.ComponentResource):
             oidc_provider_arn=self._eks.oidc_provider_arn,
             oidc_provider_url=self._eks.oidc_provider_url,
             cell_name=self._cell_name,
+            node_role_arn=self._eks.node_role_arn,
             opts=pulumi.ResourceOptions(parent=self, depends_on=[self._eks]),
         )
 
