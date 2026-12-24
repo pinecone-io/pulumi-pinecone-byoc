@@ -2,12 +2,32 @@ name: E2E
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
 
-permissions: {}
+concurrency:
+  group: cloud-tests-${{ github.event.pull_request.number }}-${{ github.event.action == 'labeled' && !startsWith(github.event.label.name, 'test:e2e:') && github.run_id || 'tests' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: read
 
 jobs:
-  # main requires a check with this name; the cloud tests themselves run in a private repository
   result:
+    # another label's run must not replace the tests' result, so it reports under another name
+    name: ${{ github.event.action == 'labeled' && !startsWith(github.event.label.name, 'test:e2e:') && 'unrelated label' || 'result' }}
+    if: ${{ github.event.action != 'labeled' || startsWith(github.event.label.name, 'test:e2e:') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 355
     steps:
-      - run: echo "No cloud test runs from this repository"
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Run the cloud tests
+        run: uv run --no-project --with requests python -m ci.cloud_tests
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUD_TESTS_REPOSITORY: ${{ secrets.CLOUD_TESTS_REPOSITORY }}
+          CLOUD_TESTS_APP_ID: ${{ vars.CLOUD_TESTS_APP_ID }}
+          CLOUD_TESTS_APP_KEY: ${{ secrets.BYOC_E2E_APP_PRIVATE_KEY }}
