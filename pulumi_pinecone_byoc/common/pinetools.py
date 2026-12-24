@@ -1,5 +1,8 @@
 """Pinetools setup for cluster management."""
 
+import hashlib
+import re
+
 import pulumi
 import pulumi_kubernetes as k8s
 
@@ -31,10 +34,15 @@ exit 1
 """
 
 
-def _job_name(pinecone_version: str) -> str:
-    import re
+K8S_MAX_JOB_NAME_LENGTH = 63
 
-    return f"pinetools-install-{re.sub(r'[^a-z0-9\-]', '', pinecone_version.lower())}".strip("-")
+
+def _job_name(pinecone_version: str) -> str:
+    name = f"pinetools-install-{re.sub(r'[^a-z0-9\-]', '', pinecone_version.lower())}".strip("-")
+    if len(name) <= K8S_MAX_JOB_NAME_LENGTH:
+        return name
+    digest = hashlib.sha256(pinecone_version.encode()).hexdigest()[:8]
+    return f"{name[: K8S_MAX_JOB_NAME_LENGTH - len(digest) - 1].rstrip('-')}-{digest}"
 
 
 class Pinetools(pulumi.ComponentResource):
