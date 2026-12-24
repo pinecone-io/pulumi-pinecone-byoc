@@ -238,7 +238,7 @@ def test_the_environment_is_set_up_by_its_id_with_no_credential(engine, name):
     assert engine.position("pc-environment") < engine.position(name)
 
 
-def test_the_operator_may_change_only_the_cells_own_scaling_groups(engine):
+def test_the_operator_may_change_only_its_own_clusters_scaling_groups(engine):
     a_cell()
 
     policy = json.loads(engine.named("pc-pulumi-operator-operator-scaling-groups-policy")["policy"])
