@@ -25,7 +25,6 @@ class K8sSecrets(pulumi.ComponentResource):
         self,
         name: str,
         k8s_provider: pulumi.ProviderResource,
-        dd_api_key: pulumi.Input[str] | None = None,
         control_db: Any | None = None,
         system_db: Any | None = None,
         azure_storage_access_key: pulumi.Input[str] | None = None,
@@ -68,20 +67,6 @@ class K8sSecrets(pulumi.ComponentResource):
                 ns_opts, pulumi.ResourceOptions(ignore_changes=["data", "stringData"])
             ),
         )
-
-        if dd_api_key is not None:
-            k8s.core.v1.Secret(
-                f"{name}-datadog-api-key",
-                metadata=k8s.meta.v1.ObjectMetaArgs(
-                    name="datadog-api-key",
-                    namespace="external-secrets",
-                ),
-                data={
-                    "api-key": b64(dd_api_key),
-                },
-                type="Opaque",
-                opts=ns_opts,
-            )
 
         if azure_storage_access_key is not None:
             k8s.core.v1.Secret(

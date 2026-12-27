@@ -619,42 +619,16 @@ def delete_amp_access(
         raise PineconeApiError(500, f"invalid response: {e}") from e
 
 
-class CreateDatadogApiKeyResponse(BaseModel):
-    api_key: str
-    key_id: str
-
-
-class DeleteDatadogApiKeyResponse(BaseModel):
-    deleted: bool
-
-
-def create_datadog_api_key(
-    api_url: str,
-    environment_id: str,
-) -> CreateDatadogApiKeyResponse:
-    resp = _setup_request(DATADOG_CREDENTIALS_ROUTE, api_url, environment_id)
-
-    try:
-        result = CreateDatadogApiKeyResponse.model_validate(resp)
-    except Exception as e:
-        raise PineconeApiError(500, f"invalid response: {e}") from e
-
-    return result
-
-
 def delete_datadog_api_key(
     key_id: str,
     api_url: str,
     environment_id: str,
-) -> DeleteDatadogApiKeyResponse:
-    body = {
-        "key_id": key_id,
-    }
-    resp = _setup_request(f"{DATADOG_CREDENTIALS_ROUTE}/delete", api_url, environment_id, body)
-
+) -> None:
+    """A key that is already gone counts as deleted."""
     try:
-        result = DeleteDatadogApiKeyResponse.model_validate(resp)
-    except Exception as e:
-        raise PineconeApiError(500, f"invalid response: {e}") from e
-
-    return result
+        _setup_request(
+            f"{DATADOG_CREDENTIALS_ROUTE}/delete", api_url, environment_id, {"key_id": key_id}
+        )
+    except PineconeApiError as e:
+        if e.code != 404:
+            raise

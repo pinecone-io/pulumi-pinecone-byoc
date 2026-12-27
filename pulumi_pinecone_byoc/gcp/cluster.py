@@ -14,8 +14,6 @@ from ..common.pinetools import Pinetools
 from ..common.providers import (
     AmpAccess,
     AmpAccessArgs,
-    DatadogApiKey,
-    DatadogApiKeyArgs,
     Environment,
     EnvironmentArgs,
     EnvironmentName,
@@ -177,15 +175,6 @@ class PineconeGCPCluster(pulumi.ComponentResource):
             opts=pulumi.ResourceOptions(parent=self, depends_on=[self._environment]),
         )
 
-        self._datadog_api_key = DatadogApiKey(
-            f"{config.resource_prefix}-datadog-api-key",
-            DatadogApiKeyArgs(
-                api_url=args.api_url,
-                environment_id=self._environment.id,
-            ),
-            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._environment]),
-        )
-
         # after the environment, so a destroy that stops at a protected bucket still holding
         # data has not deregistered the cell
         self._gcs = GCSBuckets(
@@ -233,10 +222,9 @@ class PineconeGCPCluster(pulumi.ComponentResource):
         self._k8s_secrets = K8sSecrets(
             f"{config.resource_prefix}-k8s-secrets",
             k8s_provider=self._gke.k8s_provider,
-            dd_api_key=self._datadog_api_key.api_key,
             opts=pulumi.ResourceOptions(
                 parent=self,
-                depends_on=[self._gke, self._datadog_api_key],
+                depends_on=[self._gke],
             ),
         )
 
@@ -365,7 +353,6 @@ class PineconeGCPCluster(pulumi.ComponentResource):
                 "environment_id": self._environment.id,
                 "environment_name": self._environment.env_name,
                 "subdomain": self._subdomain,
-                "datadog_api_key_id": self._datadog_api_key.key_id,
                 "customer_tags": config.custom_tags,
                 "pulumi_backend_url": self._pulumi_operator.backend_url,
                 "pulumi_secrets_provider": self._pulumi_operator.secrets_provider,
