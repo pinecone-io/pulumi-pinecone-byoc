@@ -28,7 +28,6 @@ from .api import (
     create_amp_access,
     create_api_key,
     create_cpgw_api_key,
-    create_datadog_api_key,
     create_dns_delegation,
     create_environment,
     create_service_account,
@@ -792,45 +791,9 @@ class DnsDelegation(Resource):
 # =============================================================================
 
 
-class DatadogApiKeyArgs:
-    """Arguments for creating a Datadog API Key via cpgw."""
-
-    api_url: pulumi.Input[str]
-    environment_id: pulumi.Input[str]
-
-    def __init__(
-        self,
-        api_url: pulumi.Input[str],
-        environment_id: pulumi.Input[str],
-    ):
-        self.api_url = api_url
-        self.environment_id = environment_id
-
-
 class DatadogApiKeyProvider(ResourceProvider):
-    """Provider for managing Datadog API keys via cpgw."""
-
-    def create(self, props: dict[str, Any]) -> CreateResult:
-        result = create_datadog_api_key(**_as_the_owner(props))
-
-        return CreateResult(
-            result.key_id,
-            {**props, "api_key": result.api_key, "key_id": result.key_id},
-        )
-
-    def diff(self, _id: str, _olds: dict[str, Any], _news: dict[str, Any]) -> DiffResult:
-        # Datadog keys are immutable: only what delete will need is kept current
-        return DiffResult(
-            changes=_what_delete_needs_changed(_olds, _news),
-            replaces=[],
-            stables=["api_key", "key_id"],
-            delete_before_replace=True,
-        )
-
-    def update(self, _id: str, _olds: dict[str, Any], _news: dict[str, Any]) -> UpdateResult:
-        return UpdateResult(
-            {**_news, "api_key": _olds.get("api_key"), "key_id": _olds.get("key_id")}
-        )
+    """Kept for stacks installed earlier: Pulumi unpickles it by import path to delete their
+    Datadog key, so it must stay importable here with a working delete. Nothing creates one."""
 
     def delete(self, _id: str, _props: dict[str, Any]) -> None:
         # skip delete if we don't have the required props (state corruption)
@@ -839,38 +802,6 @@ class DatadogApiKeyProvider(ResourceProvider):
         if _made_by_an_earlier_installer(_props, "Datadog API key"):
             return
         delete_datadog_api_key(key_id=_props["key_id"], **_as_the_owner(_props))
-
-
-class DatadogApiKey(Resource):
-    """
-    A Datadog API Key resource managed via cpgw.
-
-    Creates a per-environment Datadog API key for sending metrics and traces.
-    """
-
-    id: Output[str]
-    api_key: Output[str]
-    key_id: Output[str]
-
-    def __init__(
-        self,
-        name: str,
-        args: DatadogApiKeyArgs,
-        opts: pulumi.ResourceOptions | None = None,
-    ):
-        full_args = {
-            "id": None,
-            "api_key": None,
-            "key_id": None,
-            "api_url": args.api_url,
-            "environment_id": args.environment_id,
-        }
-        super().__init__(
-            DatadogApiKeyProvider(),
-            name,
-            full_args,
-            opts,
-        )
 
 
 # =============================================================================

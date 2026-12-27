@@ -108,16 +108,15 @@ def test_the_refresher_reads_and_changes_no_secret_but_its_own(engine):
     ]
 
 
-def test_no_gateway_key_is_written_into_the_cell(engine):
+def test_no_gateway_or_datadog_key_is_written_into_the_cell(engine):
     @pulumi.runtime.test
     def run():
-        K8sSecrets("pc-k8s-secrets", k8s_provider=k8s.Provider("k8s"), dd_api_key="fake-dd")
+        K8sSecrets("pc-k8s-secrets", k8s_provider=k8s.Provider("k8s"))
 
     run()
 
     names = [secret["metadata"]["name"] for secret in engine.of(SECRET)]
-    assert "cpgw-credentials" not in names
-    assert set(names) == {"gcps-api-key", "datadog-api-key"}
+    assert names == ["gcps-api-key"]
 
 
 def test_the_autoscaler_may_not_take_the_node_from_under_the_install(engine):

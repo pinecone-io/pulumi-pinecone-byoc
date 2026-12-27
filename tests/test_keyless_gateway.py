@@ -557,7 +557,7 @@ def test_an_environment_already_removed_by_hand_is_deleted(gateway, signed_in):
 
 # --- an environment is set up by its owner, by its id -------------------------
 
-DATADOG_KEY = {"api_key": "fake-dd", "key_id": "k-1", "deleted": True}
+DATADOG_KEY = {"api_key": "fake-dd", "key_id": "k-1"}
 DELEGATION = {"change_id": "c-1", "status": "PENDING", "fqdn": "f"}
 AMP = {
     "pinecone_role_arn": "arn:role",
@@ -570,15 +570,6 @@ ROLE = {"workload_role_arn": "arn:workload"}
 
 SETUP_CALLS = [
     pytest.param(DnsDelegationProvider, ZONE, DELEGATION, "dns-delegation", ZONE, ZONE, id="dns"),
-    pytest.param(
-        DatadogApiKeyProvider,
-        {},
-        DATADOG_KEY,
-        "datadog-credentials",
-        None,
-        {"key_id": "k-1"},
-        id="datadog",
-    ),
     pytest.param(AmpAccessProvider, ROLE, AMP, "amp-access", ROLE, None, id="amp"),
 ]
 
@@ -618,7 +609,7 @@ def test_what_a_delete_needs_is_kept_current_without_asking_anything(
 
 def test_a_setup_call_without_a_login_sends_nothing(gateway, signed_out):
     with pytest.raises(PineconeLoginRequired, match="pc login"):
-        DatadogApiKeyProvider().create(SETUP_PROPS)
+        DnsDelegationProvider().create({**SETUP_PROPS, **ZONE})
 
     assert gateway.calls == []
 
@@ -671,20 +662,20 @@ def test_a_machine_on_the_tailnet_installs_and_destroys_with_no_credential(gatew
     gateway.answers[:] = [
         answer(200, SUGGESTION),
         answer(200, ENVIRONMENT),
-        answer(200, DATADOG_KEY),
+        answer(200, DELEGATION),
         answer(200, {}),
     ]
 
     EnvironmentNameProvider().create({**PLACE, "api_url": API_URL})
     created = EnvironmentProvider().create(ENVIRONMENT_PROPS)
-    DatadogApiKeyProvider().create(SETUP_PROPS)
+    DnsDelegationProvider().create({**SETUP_PROPS, **ZONE})
     EnvironmentProvider().delete("env-1", outs_of(created))
 
     infra = f"{TAILNET_URL}/internal/cpgw/infra"
     assert [call["url"] for call in gateway.calls] == [
         f"{infra}/bootstrap/environment-names",
         f"{infra}/bootstrap/environments",
-        f"{infra}/environments/env-1/datadog-credentials",
+        f"{infra}/environments/env-1/dns-delegation",
         f"{infra}/bootstrap/environments/env-1",
     ]
     assert all(call["headers"] == ON_THE_TAILNET for call in gateway.calls)
@@ -748,6 +739,26 @@ def test_a_gateway_key_the_control_plane_no_longer_knows_is_deleted(gateway):
     CpgwApiKeyProvider().delete(
         "gk-1", {"key_id": "gk-1", "api_url": API_URL, "pinecone_api_key": API_KEY}
     )
+
+
+@pytest.mark.parametrize(
+    "said", [answer(200, {"deleted": True}), answer(404, "not found")], ids=["there", "gone"]
+)
+def test_an_earlier_installers_datadog_key_is_deleted_as_the_owner(gateway, signed_in, said):
+    gateway.answers[:] = [said]
+
+    DatadogApiKeyProvider().delete("k-1", {**SETUP_PROPS, **DATADOG_KEY})
+
+    assert [(c["url"], c["headers"], c["json"]) for c in gateway.calls] == [
+        (f"{SETUP}/datadog-credentials/delete", OWNER, {"key_id": "k-1"})
+    ]
+
+
+def test_a_datadog_key_that_could_not_be_deleted_stops_the_destroy(gateway, signed_in):
+    gateway.answers[:] = [answer(403, "forbidden")]
+
+    with pytest.raises(PineconeApiError):
+        DatadogApiKeyProvider().delete("k-1", {**SETUP_PROPS, **DATADOG_KEY})
 
 
 def test_every_name_of_the_contract_is_in_one_place():

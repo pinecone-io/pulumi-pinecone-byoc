@@ -173,10 +173,11 @@ def test_that_kubeconfig_mints_tokens_with_the_token_gcloud_holds(engine, monkey
     assert with_gcloud_token(kubeconfig)["users"][0]["user"] == {"token": "fake-gcloud-token"}
 
 
-def test_no_gateway_key_is_minted_or_stored(engine):
+def test_no_gateway_or_datadog_key_is_minted_or_stored(engine):
     a_cell()
 
     assert "pc-cpgw-api-key" not in engine.names()
+    assert not [n for n in engine.names() if "datadog" in n]
     assert not [n for n in engine.names() if "cpgw-credentials" in n]
     assert not [i for _t, _n, i in engine.resources if "cpgw_api_key" in i]
 
@@ -216,9 +217,7 @@ def test_the_cell_is_told_all_of_it_or_none_of_it(engine, missing):
     assert not {"workload_token_issuer", "environment_id", "organization_id"} & set(told(engine))
 
 
-@pytest.mark.parametrize(
-    "name", ["pc-dns-delegation", "pc-datadog-api-key", "pc-amp-access", "pc-sli-project"]
-)
+@pytest.mark.parametrize("name", ["pc-dns-delegation", "pc-amp-access", "pc-sli-project"])
 def test_the_environment_is_set_up_by_its_id_with_no_credential(engine, name):
     a_cell()
 

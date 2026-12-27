@@ -4,7 +4,7 @@
 
 This module handles live credentials: the access token of a Pinecone CLI login, the cluster's kubeconfig and the service-account
 tokens minted with it for the control plane, the cpgw API key that the state of a
-stack from an earlier installer still holds, a Datadog API key, and cloud
+stack from an earlier installer still holds, the Datadog API key it may hold too, and cloud
 credentials. The e2e harness streams command output to a log file, prints it to
 stdout, and uploads it as a CI artifact — and installer pod output is echoed into the GitHub job log,
 which anyone with read access to the repository can download for 90 days.

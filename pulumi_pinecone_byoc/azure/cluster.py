@@ -17,8 +17,6 @@ from ..common.pinetools import Pinetools
 from ..common.providers import (
     AmpAccess,
     AmpAccessArgs,
-    DatadogApiKey,
-    DatadogApiKeyArgs,
     Environment,
     EnvironmentArgs,
     EnvironmentName,
@@ -245,15 +243,6 @@ class PineconeAzureCluster(pulumi.ComponentResource):
             opts=pulumi.ResourceOptions(parent=self, depends_on=[self._environment]),
         )
 
-        self._datadog_api_key = DatadogApiKey(
-            f"{config.resource_prefix}-datadog-api-key",
-            DatadogApiKeyArgs(
-                api_url=args.api_url,
-                environment_id=self._environment.id,
-            ),
-            opts=pulumi.ResourceOptions(parent=self, depends_on=[self._environment]),
-        )
-
         # after the environment, so a destroy that stops at protected storage still holding
         # data has not deregistered the cell
         self._storage = BlobStorage(
@@ -368,14 +357,13 @@ class PineconeAzureCluster(pulumi.ComponentResource):
         self._k8s_secrets = K8sSecrets(
             f"{config.resource_prefix}-k8s-secrets",
             k8s_provider=self._aks.k8s_provider,
-            dd_api_key=self._datadog_api_key.api_key,
             azure_storage_access_key=self._storage.access_key,
             storage_integration_credentials={
                 "client-secret": storage_integration_password.value,
             },
             opts=pulumi.ResourceOptions(
                 parent=self,
-                depends_on=[self._aks, self._datadog_api_key],
+                depends_on=[self._aks],
             ),
         )
 
@@ -512,7 +500,6 @@ class PineconeAzureCluster(pulumi.ComponentResource):
                 "environment_id": self._environment.id,
                 "environment_name": self._environment.env_name,
                 "subdomain": self._subdomain,
-                "datadog_api_key_id": self._datadog_api_key.key_id,
                 "customer_tags": config.custom_tags,
                 "pulumi_backend_url": self._pulumi_operator.backend_url,
                 "pulumi_secrets_provider": self._pulumi_operator.secrets_provider,
