@@ -14,6 +14,7 @@ import pulumi_kubernetes as k8s
 
 from config.aws import AWSConfig
 
+from ..common.cert_manager import ISSUER_ANNOTATIONS
 from .dns import DNS
 from .vpc import VPC
 
@@ -128,7 +129,7 @@ class NLB(pulumi.ComponentResource):
         def _base_annotations(cert_arn: str, subdomain: str, subnets: str) -> dict:
             return {
                 "kubernetes.io/ingress.class": "alb",
-                "cert-manager.io/issuer": "letsencrypt-prod",
+                **ISSUER_ANNOTATIONS,
                 "alb.ingress.kubernetes.io/group.name": "private-pinecone",
                 "alb.ingress.kubernetes.io/load-balancer-name": _alb_name(subdomain),
                 "alb.ingress.kubernetes.io/scheme": "internal",

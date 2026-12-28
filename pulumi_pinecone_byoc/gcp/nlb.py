@@ -8,6 +8,7 @@ import pulumi_kubernetes as k8s
 
 from config.gcp import GCPConfig
 
+from ..common.cert_manager import ISSUER_ANNOTATIONS
 from ..common.naming import DNS_CNAMES
 
 
@@ -123,7 +124,7 @@ class InternalLoadBalancer(pulumi.ComponentResource):
                     name="gloo-lb",
                     namespace="gloo-system",
                     annotations={
-                        "cert-manager.io/issuer": "letsencrypt-prod",
+                        **ISSUER_ANNOTATIONS,
                         "kubernetes.io/ingress.allow-http": "false",
                         "networking.gke.io/v1beta1.FrontendConfig": subdomain.apply(
                             lambda s: f"ssl-policy-config-{s.split('.')[0]}"
@@ -188,7 +189,7 @@ class InternalLoadBalancer(pulumi.ComponentResource):
                 annotations={
                     "kubernetes.io/ingress.class": "gce-internal",
                     "kubernetes.io/ingress.allow-http": "false",
-                    "cert-manager.io/issuer": "letsencrypt-prod",
+                    **ISSUER_ANNOTATIONS,
                     "pulumi.com/patchForce": "true",
                 },
             ),
