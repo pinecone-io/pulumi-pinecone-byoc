@@ -6,6 +6,7 @@ from pulumi_azure_native import network
 
 from config.azure import AzureConfig
 
+from ..common.cert_manager import ISSUER_ANNOTATIONS
 from ..common.naming import DNS_CNAMES
 
 
@@ -149,7 +150,7 @@ class InternalLoadBalancer(pulumi.ComponentResource):
                     "app.kubernetes.io/component": "private-load-balancer",
                 },
                 annotations={
-                    "cert-manager.io/issuer": "letsencrypt-prod",
+                    **ISSUER_ANNOTATIONS,
                     "kubernetes.io/ingress.allow-http": "false",
                     "pulumi.com/patchForce": "true",
                     "pulumi.com/skipAwait": "true",
