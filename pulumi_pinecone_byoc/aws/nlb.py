@@ -22,6 +22,11 @@ from .vpc import VPC
 AWS_ALB_NAME_LIMIT = 32
 AWS_TARGET_GROUP_NAME_LIMIT = 32
 
+# Every Ingress of an ALB group must name the same policy, or the controller stops
+# reconciling the group.
+# https://docs.aws.amazon.com/elasticloadbalancing/latest/application/describe-ssl-policies.html
+ALB_SSL_POLICY = "ELBSecurityPolicy-TLS13-1-0-PQ-2025-09"
+
 
 def _alb_name(subdomain: str) -> str:
     return f"{subdomain.split('.')[0]}-priv-alb"[:AWS_ALB_NAME_LIMIT].strip("-")
@@ -139,6 +144,7 @@ class NLB(pulumi.ComponentResource):
                 "alb.ingress.kubernetes.io/healthcheck-protocol": "HTTPS",
                 "alb.ingress.kubernetes.io/backend-protocol": "HTTPS",
                 "alb.ingress.kubernetes.io/listen-ports": '[{"HTTPS": 443}]',
+                "alb.ingress.kubernetes.io/ssl-policy": ALB_SSL_POLICY,
                 "alb.ingress.kubernetes.io/certificate-arn": cert_arn,
                 "external-dns.alpha.kubernetes.io/ingress-hostname-source": "annotation-only",
                 "alb.ingress.kubernetes.io/tags": tags_str,
@@ -476,6 +482,7 @@ class NLB(pulumi.ComponentResource):
                     "alb.ingress.kubernetes.io/backend-protocol-version": "HTTP2",
                     "alb.ingress.kubernetes.io/backend-protocol": "HTTPS",
                     "alb.ingress.kubernetes.io/listen-ports": '[{"HTTPS": 443}]',
+                    "alb.ingress.kubernetes.io/ssl-policy": ALB_SSL_POLICY,
                     "alb.ingress.kubernetes.io/conditions.gateway-proxy": '[{"field":"http-header","httpHeaderConfig":{"httpHeaderName": "Content-Type", "values":["application/grpc"]}}]',
                     "alb.ingress.kubernetes.io/certificate-arn": cert_arn,
                     "alb.ingress.kubernetes.io/tags": tags_str,
@@ -548,6 +555,7 @@ class NLB(pulumi.ComponentResource):
                     "alb.ingress.kubernetes.io/backend-protocol-version": "HTTP1",
                     "alb.ingress.kubernetes.io/backend-protocol": "HTTPS",
                     "alb.ingress.kubernetes.io/listen-ports": '[{"HTTPS": 443}]',
+                    "alb.ingress.kubernetes.io/ssl-policy": ALB_SSL_POLICY,
                     "alb.ingress.kubernetes.io/certificate-arn": cert_arn,
                     "alb.ingress.kubernetes.io/tags": tags_str,
                     "alb.ingress.kubernetes.io/group.order": "2",
